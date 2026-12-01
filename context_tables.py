@@ -365,7 +365,7 @@ def _read_tables(buf, contexts, symbols, steps, prec, weight):
     total = 0
     used = 0
     e1 = np.zeros(1, dtype=np.int64)
-    e2 = np.zeros((1, 1), dtype=np.int64)
+    e2 = np.zeros((1, 1), dtype=np.int32)
     e3 = np.zeros((1, 1), dtype=np.uint16)
     for c in range(contexts):
         nb = 1
@@ -392,8 +392,8 @@ def _read_tables(buf, contexts, symbols, steps, prec, weight):
         return 2, e1, e2, e2, e3
     if 8 * st[3] > st[1]:
         return 4, e1, e2, e2, e3
-    freq = np.zeros((max(used, 1), symbols), dtype=np.int64)
-    cum = np.zeros((max(used, 1), symbols), dtype=np.int64)
+    freq = np.zeros((max(used, 1), symbols), dtype=np.int32)   # (int32 and, see decoder, uint8: fewer bytes, fewer cache misses)
+    cum = np.zeros((max(used, 1), symbols), dtype=np.int32)
     look = np.zeros((max(used, 1), 1 << prec), dtype=np.uint16)
     level = np.zeros(symbols, dtype=np.int64)
     at = 0
@@ -445,6 +445,8 @@ def decoder(h, m):
     status, slot, freq, cum, look = _read_tables(h.tables, contexts, len(h.value), h.steps, h.precision, WEIGHT)
     if status != 0:
         raise IOError("bad Context tables coding: " + _TABLE_ERRORS[status])
+    if len(h.value) <= 256:
+        look = look.astype(np.uint8)   # (a byte a symbol)
     c = h.code
     st = np.array([int(c[0]) | (int(c[1]) << 8) | (int(c[2]) << 16) | (int(c[3]) << 24), 4, 0], dtype=np.int64)
     return slot, freq, cum, look, c, st
@@ -624,12 +626,17 @@ def _ct_average_row(xdim, ydim, init, delta, dst, y, previous, cross, cb, fwd, c
 def _ct_own_average(xdim, ydim, init, delta, dst, act_table, slot, freq, cum, look, code, st, value, prec):
     """A band's channel (version 2: its own contexts) decoded and rebuilt
     from its average deltas, all of it in one call (ContextTables.average):
-    as _ct_average_row and _ct_symbol, but with rANS's state in locals."""
+    as _ct_average_row and _ct_symbol, but with rANS's state in locals, and
+    the renormalizing without a branch: code has a 0 after the coded bytes,
+    and a byte is read, or not, twice (enough for precision 13 at most, a
+    state of at least 2^10 after the step; otherwise byte by byte); at stays
+    at the 0 once it's reached it, as if the bytes after the last were 0s."""
     x = st[0]
     at = st[1]
     bad = 0
     mask = (1 << prec) - 1
-    end = code.shape[0]
+    end = code.shape[0] - 1
+    twice = prec <= 13
     for y in range(ydim):
         for c in range(xdim):
             k = y * xdim + c
@@ -649,12 +656,17 @@ def _ct_own_average(xdim, ydim, init, delta, dst, act_table, slot, freq, cum, lo
                 low = x & mask
                 s = look[r, low]
                 x = freq[r, s] * (x >> prec) + low - cum[r, s]
-                while x < RANS_LOW:
-                    b = 0
-                    if at < end:
-                        b = code[at]
-                        at += 1
-                    x = (x << 8) | b
+                if twice:
+                    i = int(x < RANS_LOW)
+                    x = (x << (8 * i)) | (code[at] & -i)
+                    at += i * int(at < end)
+                    i = int(x < RANS_LOW)
+                    x = (x << (8 * i)) | (code[at] & -i)
+                    at += i * int(at < end)
+                else:
+                    while x < RANS_LOW:
+                        x = (x << 8) | code[at]
+                        at += int(at < end)
                 dk = value[s]
             delta[k] = dk
             dst[k] = init if k == 0 else p + dk
@@ -698,7 +710,8 @@ def channels(coded, xdim, ydim, init, average, radius, every):
                 ref = value[i - 1] if i > 0 else np.zeros(1, dtype=np.int64)
                 w = dm._rf_work(nf)
             if own and average:   # (each channel on its own: all of it in one call)
-                _ct_own_average(xdim, ydim, int(init[i]), delta[i], value[i], dm.MIX_ACTIVITY_TABLE, *dec[:6], h.value, h.precision)
+                padded = np.concatenate((dec[4], np.zeros(1, dtype=np.uint8)))   # (the coded bytes and a 0: see _ct_own_average)
+                _ct_own_average(xdim, ydim, int(init[i]), delta[i], value[i], dm.MIX_ACTIVITY_TABLE, *dec[:4], padded, dec[5], h.value, h.precision)
                 finish(dec, h)
                 return
             for y in range(ydim):
