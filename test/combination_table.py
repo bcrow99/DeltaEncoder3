@@ -20,6 +20,8 @@ bands (the rows):
     --deltas LIST    LS, Avg                   (default LS,Avg)
     --codings LIST   codings, in column order  (default A,T,H,N)
     --runs N         timed runs per setting    (default 2)
+    --jdk DIR        the JDK for the Java      (default: javac and java on the PATH)
+    --tag TEXT       added to the saved files' names, e.g. --tag temurin
 
 So that the eight columns fit, the table comes in blocks with the same rows:
 the compression ratio (the file's size over the raw image's, 3 bytes a pixel:
@@ -39,7 +41,9 @@ version, they all wrote the same files; otherwise what differs.
 The Java half is test/TableBench.java (see results_table.py, whose runs this
 uses). The table is printed and saved, with a CSV of every number (one row a
 quantization, delta, coding and number of bands), as
-results_combinations_<image>_<machine>.txt and .csv in the current folder.
+results_combinations_<image>_<machine>.txt and .csv in the current folder
+(..._<machine>_<tag> with --tag). The header shows each Java's version and
+vendor, so runs with Oracle's, Temurin's or another JDK can be compared.
 """
 import argparse
 import os
@@ -64,6 +68,8 @@ def main():
     parser.add_argument("--deltas", default="LS,Avg")
     parser.add_argument("--codings", default="A,T,H,N")
     parser.add_argument("--runs", type=int, default=2)
+    parser.add_argument("--jdk", default=None)
+    parser.add_argument("--tag", default="")
     args = parser.parse_args()
     versions = [v.strip().lower() for v in args.versions.split(",") if v.strip()]
     for v in versions:
@@ -151,9 +157,9 @@ def main():
              % (rt.processor_name(), os.cpu_count(), rt.platform.system(), rt.platform.release(), args.runs, args.runs)]
     described = []
     if "native" in infos:
-        described.append("Native: NativeWriter / NativeReader, Java %s with %s" % (infos["native"].get("java", "?"), infos["native"].get("native", "?")))
+        described.append("Native: NativeWriter / NativeReader, Java %s with %s" % (rt.java_label(infos["native"]), infos["native"].get("native", "?")))
     if "java" in infos:
-        described.append("Java: GenericWriter / GenericReader, Java %s" % infos["java"].get("java", "?"))
+        described.append("Java: GenericWriter / GenericReader, Java %s" % rt.java_label(infos["java"]))
     if "python" in infos:
         described.append("Python: generic_writer.py / generic_reader.py, Python %s" % infos["python"]["python"])
     lines.append("; ".join(described))
@@ -207,7 +213,7 @@ def main():
 
     print()
     print("\n".join(lines))
-    stem = "results_combinations_%s_%s" % (os.path.splitext(name)[0], socket.gethostname().split(".")[0])
+    stem = "results_combinations_%s_%s" % (os.path.splitext(name)[0], socket.gethostname().split(".")[0]) + ("_" + args.tag if args.tag else "")
     with open(stem + ".txt", "w", encoding="utf-8") as f:
         f.write("\n".join(lines) + "\n")
     with open(stem + ".csv", "w", encoding="utf-8") as f:

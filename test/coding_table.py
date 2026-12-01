@@ -14,6 +14,8 @@ number of bands:
     --deltas LIST   LS, Avg                    (default LS,Avg)
     --codings LIST  codings, in column order   (default A,T,H,N)
     --runs N        timed runs per setting     (default 2)
+    --jdk DIR       the JDK for the Java       (default: javac and java on the PATH)
+    --tag TEXT      added to the saved files' names, e.g. --tag temurin
 
 The codings (the Entropy menu):
     A   Context aware
@@ -58,6 +60,8 @@ def main():
     parser.add_argument("--deltas", default="LS,Avg")
     parser.add_argument("--codings", default="A,T,H,N")
     parser.add_argument("--runs", type=int, default=2)
+    parser.add_argument("--jdk", default=None)
+    parser.add_argument("--tag", default="")
     args = parser.parse_args()
     args.quants = [q.strip() for q in args.quants.split(",") if q.strip()]
     args.bands = [int(b) for b in args.bands.split(",") if b.strip()]
@@ -96,9 +100,9 @@ def main():
     lines.append("%s, %d logical processors; %s %s; times in ms, steady state (%d runs timed, divided by %d, after a warm-up)"
                  % (rt.processor_name(), os.cpu_count(), rt.platform.system(), rt.platform.release(), args.runs, args.runs))
     if args.generic:
-        lines.append("GenericWriter / GenericReader, Java %s" % info.get("java", "?"))
+        lines.append("GenericWriter / GenericReader, Java %s" % rt.java_label(info))
     else:
-        lines.append("NativeWriter / NativeReader, Java %s with %s" % (info.get("java", "?"), info.get("native", "?")))
+        lines.append("NativeWriter / NativeReader, Java %s with %s" % (rt.java_label(info), info.get("native", "?")))
         if info.get("native", "").startswith("Java"):
             lines.append("NOTE: NativeWriter ran without its C library: build it first, as for NativeWriter.")
     lines.append("")
@@ -140,7 +144,7 @@ def main():
 
     print()
     print("\n".join(lines))
-    stem = "results_codings_%s_%s" % (os.path.splitext(name)[0], socket.gethostname().split(".")[0])
+    stem = "results_codings_%s_%s" % (os.path.splitext(name)[0], socket.gethostname().split(".")[0]) + ("_" + args.tag if args.tag else "")
     with open(stem + ".txt", "w", encoding="utf-8") as f:
         f.write("\n".join(lines) + "\n")
     with open(stem + ".csv", "w", encoding="utf-8") as f:

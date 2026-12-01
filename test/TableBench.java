@@ -82,7 +82,7 @@ public class TableBench
 		try { status = (String) constant(Class.forName("DeltaMapper"), "NATIVE_STATUS"); }
 		catch(NoSuchFieldException e) { /* DeltaEncoder's DeltaMapper: Java only */ }
 		System.out.println("INFO java=" + System.getProperty("java.version") + " processors=" + Runtime.getRuntime().availableProcessors()
-		                   + " native=" + status);
+		                   + " vendor=" + System.getProperty("java.vendor", "?").replace(' ', '_') + " native=" + status);
 
 		BufferedImage image = ViewerSupport.readImage(image_file);
 		int xdim = image.getWidth(), ydim = image.getHeight();

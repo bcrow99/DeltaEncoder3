@@ -19,6 +19,8 @@ Huffman tables, neighbour Huffman (N) coding) and number of bands asked for:
     --methods LIST  codings                    (default LS-A,LS-T,LS-H,LS-N,Avg-A,Avg-T,Avg-H,Avg-N)
     --runs N        timed runs per setting     (default 2)
     --skip LIST     versions to leave out, e.g. --skip python  (native, java, python)
+    --jdk DIR       the JDK for the Java       (default: javac and java on the PATH)
+    --tag TEXT      added to the saved files' names, e.g. --tag temurin
 
 The ratio is the file's size over the raw image's (3 bytes a pixel), so
 smaller is better. The times are in milliseconds, as the writers and readers
@@ -32,12 +34,16 @@ decoded it to the same image, and (at 0/0) that image is the original;
 otherwise what differs.
 
 Java's half is test/TableBench.java, compiled here with each Java
-repository's classes (javac and java must be on the PATH). The Native
+repository's classes (javac and java must be on the PATH, or --jdk gives
+the JDK's folder; the table shows each Java's version and vendor, so runs
+with Oracle's, Temurin's or another JDK can be told apart, and --tag keeps
+their files apart). The Native
 column needs NativeEncoder's library built (as NativeWriter needs it).
 Other Java options can be given in JAVA_OPTS, e.g. JAVA_OPTS=-Xmx8g.
 
 The table is printed and saved, with a CSV of the same numbers, as
-results_<image>_<machine>.txt and .csv in the current folder.
+results_<image>_<machine>.txt and .csv in the current folder
+(results_<image>_<machine>_<tag> with --tag).
 """
 import argparse
 import contextlib
@@ -72,6 +78,20 @@ def java_sources(version, folder):
     return sorted(glob.glob(os.path.join(folder, "*.java")))
 
 
+def java_tool(args, name):
+    """javac or java: the one in --jdk's bin folder if given, else the one on the PATH."""
+    jdk = getattr(args, "jdk", None)
+    if not jdk:
+        return name
+    return os.path.join(jdk, "bin", name + (".exe" if os.name == "nt" else ""))
+
+
+def java_label(info):
+    """A Java's version and vendor, from TableBench's INFO line, e.g. "27 (Eclipse Adoptium)"."""
+    vendor = info.get("vendor", "").replace("_", " ")
+    return info.get("java", "?") + (" (%s)" % vendor if vendor else "")
+
+
 def run_java(version, folder, image, args):
     """Compiles TableBench with the repository's classes and runs it.
     Returns (the INFO line's fields, {(quant, method, bands): row}), or
@@ -79,12 +99,13 @@ def run_java(version, folder, image, args):
     sources = java_sources(version, folder)
     if not sources:
         return None, "no Java sources in " + folder
-    for tool in ("javac", "java"):
+    javac_cmd, java_cmd = java_tool(args, "javac"), java_tool(args, "java")
+    for tool in (javac_cmd, java_cmd):
         if shutil.which(tool) is None:
-            return None, "no %s on the PATH" % tool
+            return None, "no %s" % (tool if getattr(args, "jdk", None) else tool + " on the PATH")
     classes = tempfile.mkdtemp(prefix="TableBench_")
     try:
-        javac = ["javac", "--release", "8", "-nowarn", "-Xlint:-options", "-Xlint:-unchecked", "-encoding", "UTF-8", "-d", classes]
+        javac = [javac_cmd, "--release", "8", "-nowarn", "-Xlint:-options", "-Xlint:-unchecked", "-encoding", "UTF-8", "-d", classes]
         done = subprocess.run(javac + sources + [os.path.join(HERE, "TableBench.java")], capture_output=True, text=True)
         if done.returncode != 0:
             return None, "javac failed:\n" + done.stdout + done.stderr
@@ -93,11 +114,11 @@ def run_java(version, folder, image, args):
         options = []
         # Java 17 and later warn when a library is loaded unless native
         # access is enabled; Java 8 doesn't know the option.
-        if version == "native" and subprocess.run(["java", "--enable-native-access=ALL-UNNAMED", "-version"],
+        if version == "native" and subprocess.run([java_cmd, "--enable-native-access=ALL-UNNAMED", "-version"],
                                                   capture_output=True).returncode == 0:
             options.append("--enable-native-access=ALL-UNNAMED")
         options += os.environ.get("JAVA_OPTS", "").split()
-        command = (["java"] + options + ["-cp", classes, "TableBench", writer, reader, image,
+        command = ([java_cmd] + options + ["-cp", classes, "TableBench", writer, reader, image,
                    ",".join(args.quants), ",".join(str(b) for b in args.bands), ",".join(args.methods), str(args.runs)])
         # Run from the repository's folder: NativeEncoder's DeltaMapper
         # looks for its library in the folder native there.
@@ -107,7 +128,7 @@ def run_java(version, folder, image, args):
         for line in process.stdout:
             line = line.rstrip("\n")
             if line.startswith("INFO "):
-                for field in line[5:].split(" ", 2):
+                for field in line[5:].split(" ", 3):   # (java, processors, vendor, then native: the last may have spaces)
                     key, _, value = field.partition("=")
                     info[key] = value
             elif line.startswith("ROW "):
@@ -270,9 +291,9 @@ def make_table(image, xdim, ydim, args, results, infos, notes):
                  % (processor_name(), cores, platform.system() + " " + platform.release(), args.runs, args.runs))
     versions = []
     if "native" in infos:
-        versions.append("Native: Java %s with %s" % (infos["native"].get("java", "?"), infos["native"].get("native", "?")))
+        versions.append("Native: Java %s with %s" % (java_label(infos["native"]), infos["native"].get("native", "?")))
     if "java" in infos:
-        versions.append("Java: %s" % infos["java"].get("java", "?"))
+        versions.append("Java: %s" % java_label(infos["java"]))
     if "python" in infos:
         versions.append("Python: %s" % infos["python"]["python"])
     lines.append("; ".join(versions))
@@ -323,6 +344,8 @@ def main():
     parser.add_argument("--methods", default="LS-A,LS-T,LS-H,LS-N,Avg-A,Avg-T,Avg-H,Avg-N")
     parser.add_argument("--runs", type=int, default=2)
     parser.add_argument("--skip", default="")
+    parser.add_argument("--jdk", default=None)
+    parser.add_argument("--tag", default="")
     args = parser.parse_args()
     args.quants = [q.strip() for q in args.quants.split(",") if q.strip()]
     args.bands = [int(b) for b in args.bands.split(",") if b.strip()]
@@ -366,7 +389,7 @@ def main():
     lines, csv = make_table(image, xdim, ydim, args, results, infos, notes)
     print()
     print("\n".join(lines))
-    stem = "results_%s_%s" % (os.path.splitext(os.path.basename(image))[0], socket.gethostname().split(".")[0])
+    stem = "results_%s_%s" % (os.path.splitext(os.path.basename(image))[0], socket.gethostname().split(".")[0]) + ("_" + args.tag if args.tag else "")
     with open(stem + ".txt", "w", encoding="utf-8") as f:
         f.write("\n".join(lines) + "\n")
     with open(stem + ".csv", "w", encoding="utf-8") as f:
