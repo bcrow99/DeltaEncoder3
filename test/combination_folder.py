@@ -35,6 +35,9 @@ summary, summary.txt and summary.csv:
     quantization, at the fewest bands.
   - The bands' cost: each total against the same combination's at 1 band.
   - The best combination for each image, each quantization, at the fewest bands.
+  - With timing (--runs 1 or more), the times: each version's encoding and
+    decoding in ms per megapixel of the image as read, over all the images,
+    each quantization, number of bands and combination.
   - Any image whose check wasn't "ok".
 
 Images: *.png, *.jpg and *.jpeg (any case). An image without a partner is
@@ -228,6 +231,40 @@ def summary(rows, quants, methods, bands, heading):
                 out_csv.append("best,%s,%d,%s,%s.%s,%d" % (q, first, min(got)[1], s, k, min(got)[0]))
         lines.append("%-24s %s" % ("%s.%s" % (s, k), "".join(cells)))
     lines.append("")
+
+    # ---- Times ----
+    # ms per megapixel of the image as read (the same divisor at every
+    # quantization, as the ratios), over every image with times.
+    versions = []
+    for _, _, r in rows:
+        for key in r:
+            if key.startswith("encode_ms_") and key[10:] not in versions:
+                versions.append(key[10:])
+    for v in versions:
+        ms = {}
+        for stem, kind, r in rows:
+            e, d = r.get("encode_ms_" + v), r.get("decode_ms_" + v)
+            if not e or not d or float(e) <= 0:
+                continue   # (not run, or ratios only)
+            key = (r["quant"], "%s-%s" % (r["delta"], r["coding"]), r["bands"])
+            t = ms.setdefault(key, [0.0, 0.0, 0.0])
+            t[0] += float(e); t[1] += float(d); t[2] += raw[(stem, kind)] / 3e6
+        if not ms:
+            continue
+        timed = len({(s, k) for s, k, r in rows if float(r.get("encode_ms_" + v) or 0) > 0})
+        for i, what in ((0, "encoding"), (1, "decoding")):
+            lines.append("%s %s: ms per megapixel, %d images" % (v.capitalize(), what, timed))
+            lines.append("%-5s %5s %s" % ("quant", "bands", heads))
+            for q in quants:
+                for n in sorted({k[2] for k in ms if k[0] == q}):
+                    cells = []
+                    for m in methods:
+                        t = ms.get((q, m, n))
+                        cells.append("%*.1f" % (width, t[i] / t[2]) if t else "%*s" % (width, "-"))
+                        if t:
+                            out_csv.append("%s_ms_per_mp_%s,%s,%d,%s,ALL,%.3f" % (what[:6], v, q, n, m, t[i] / t[2]))
+                    lines.append("%-5s %5d %s" % (q, n, "".join(cells)))
+                lines.append("")
 
     # ---- Checks ----
     if check:
