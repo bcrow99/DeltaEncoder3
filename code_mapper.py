@@ -165,7 +165,7 @@ def _unpack_regular(src, n, count, first_code, first_index, order):
     """The codes (CodeMapper.unpackRegularCode): each looked up from its
     first LOOKUP_BITS bits (the table made by reading each start bit by bit,
     as below for the longer codes: value | length << 8, 0 if longer, -1 if
-    not a code)."""
+    not a code), up to three at once where they fit in those bits."""
     lookup = np.zeros(1 << LOOKUP_BITS, dtype=np.int64)
     for p in range(1 << LOOKUP_BITS):
         c = 0
@@ -175,16 +175,45 @@ def _unpack_regular(src, n, count, first_code, first_index, order):
             if offset < count[L]:
                 lookup[p] = -1 if first_index[L] + offset < 0 else order[first_index[L] + offset] | (L << 8)
                 break
+    # Up to three codes at once (short codes, common in a skewed string, often
+    # come two or three to a lookup): for each start, the codes lookup finds
+    # one after another wholly within it (their byte values in the low three
+    # bytes, how many in bits 24-25, their bits from 26; none if the first is
+    # longer or isn't a code).
+    multi = np.zeros(1 << LOOKUP_BITS, dtype=np.int64)
+    for p in range(1 << LOOKUP_BITS):
+        m = 0
+        used = 0
+        got = 0
+        while got < 3:
+            e = lookup[(p << used) & ((1 << LOOKUP_BITS) - 1)]
+            if e <= 0 or used + (e >> 8) > LOOKUP_BITS:
+                break
+            m |= (e & 255) << (8 * got)
+            used += e >> 8
+            got += 1
+        multi[p] = m | (got << 24) | (used << 26)
     dst = np.zeros(n, dtype=np.uint8)
     position = 0
-    for k in range(n):
+    k = 0
+    while k < n:
         x = _peek_bits(src, position)
+        if k + 3 <= n:   # (the three bytes always written, the unused ones written over next)
+            m = multi[x >> (32 - LOOKUP_BITS)]
+            if (m >> 24) & 3:
+                dst[k] = m & 255
+                dst[k + 1] = (m >> 8) & 255
+                dst[k + 2] = (m >> 16) & 255
+                k += (m >> 24) & 3
+                position += m >> 26
+                continue
         e = lookup[x >> (32 - LOOKUP_BITS)]
         if e < 0:
             return dst                  # corrupt data; Java would throw
         if e != 0:
             dst[k] = e & 255
             position += e >> 8
+            k += 1
             continue
         c = 0
         L = 1
@@ -200,6 +229,7 @@ def _unpack_regular(src, n, count, first_code, first_index, order):
             L += 1
             if L > 24:
                 return dst              # corrupt data; Java would throw
+        k += 1
     return dst
 
 
