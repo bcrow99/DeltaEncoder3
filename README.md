@@ -195,14 +195,16 @@ differ too (each still reads correctly in both readers). PNGs load identically.
 
 ## Result tables
 
-Two scripts in the `test` folder make tables of compression ratios and times
-for one image (run them from this folder; they expect DeltaEncoder and
-NativeEncoder beside it, or `--java` and `--native` to say where):
+Scripts in the `test` folder make tables of compression ratios and times for
+one image, or a folder of them (run them from this folder; they expect
+DeltaEncoder and NativeEncoder beside it, or `--java` and `--native` to say
+where):
 
 ```
 python test/results_table.py scrubjay.jpg   # the generic coder in its three versions
 python test/coding_table.py scrubjay.jpg    # NativeWriter's codings compared
 python test/combination_table.py scrubjay.jpg   # every delta / entropy combination, a column each
+python test/combination_folder.py C:\Users\me\Raw   # the same for every PNG and JPEG in a folder, and a summary
 ```
 
 `results_table.py` times NativeWriter/NativeReader, GenericWriter/GenericReader
@@ -214,5 +216,10 @@ at each quantization, delta type and number of bands. `combination_table.py`
 puts every delta / entropy combination (LS and Avg, each with A, T, H and N)
 in a column of its own, the rows each quantization and number of bands, in
 blocks: the ratios, then each version's (--versions native,java,python)
-encoding and decoding times. Each saves its table as a .txt and a .csv in the current folder; the
-top of each script lists its options.
+encoding and decoding times (`--runs 0`: the ratios alone).
+`combination_folder.py` makes that table for every PNG and JPEG in a folder
+(ratios alone by default), then a summary: each image's JPEG against its PNG
+(the same name, as made from one raw file), the totals over the folder, each
+combination against LS-A, the cost of more bands, and each image's best
+combination. Each saves its tables as .txt and .csv files (the folder script
+in a folder of its own); the top of each script lists its options.

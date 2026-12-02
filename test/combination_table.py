@@ -19,7 +19,7 @@ bands (the rows):
     --bands LIST     band counts               (default 1,2,4,8)
     --deltas LIST    LS, Avg                   (default LS,Avg)
     --codings LIST   codings, in column order  (default A,T,H,N)
-    --runs N         timed runs per setting    (default 2)
+    --runs N         timed runs per setting    (default 2; 0: ratios and checks only, no times)
     --jdk DIR        the JDK for the Java      (default: javac and java on the PATH)
     --tag TEXT       added to the saved files' names, e.g. --tag temurin
 
@@ -42,8 +42,11 @@ The Java half is test/TableBench.java (see results_table.py, whose runs this
 uses). The table is printed and saved, with a CSV of every number (one row a
 quantization, delta, coding and number of bands), as
 results_combinations_<image>_<machine>.txt and .csv in the current folder
-(..._<machine>_<tag> with --tag). The header shows each Java's version and
-vendor, so runs with Oracle's, Temurin's or another JDK can be compared.
+(..._<machine>_<tag> with --tag); the CSV's last column, raw, is the raw
+image's bytes. The header shows each Java's version and vendor, so runs with
+Oracle's, Temurin's or another JDK can be compared.
+
+combination_folder.py runs this for every PNG and JPEG in a folder.
 """
 import argparse
 import os
@@ -57,9 +60,8 @@ CODING_NAMES = {"A": "Context aware", "T": "Context tables", "H": "Huffman", "N"
 WIDTH = 8   # each column's width
 
 
-def main():
-    parser = argparse.ArgumentParser(description="Every delta / entropy combination on one image (see the top of this file).")
-    parser.add_argument("image")
+def add_options(parser):
+    """The options (but the image), for this script and combination_folder.py."""
     parser.add_argument("--versions", default="native")
     parser.add_argument("--native", default=os.path.join(os.path.dirname(rt.REPO), "NativeEncoder"))
     parser.add_argument("--java", default=os.path.join(os.path.dirname(rt.REPO), "DeltaEncoder"))
@@ -70,7 +72,11 @@ def main():
     parser.add_argument("--runs", type=int, default=2)
     parser.add_argument("--jdk", default=None)
     parser.add_argument("--tag", default="")
-    args = parser.parse_args()
+
+
+def check_options(parser, args):
+    """Checks the options and puts them in the form the runs use (lists;
+    args.methods, args.version_list)."""
     versions = [v.strip().lower() for v in args.versions.split(",") if v.strip()]
     for v in versions:
         if v not in rt.VERSIONS:
@@ -88,12 +94,17 @@ def main():
     for q in args.quants:
         if len(q.split("/")) != 2:
             parser.error("quant %s: give it as color/pixel, e.g. 3/4" % q)
-    methods = ["%s-%s" % (d, c) for d in deltas for c in codings]
-    args.methods = methods
-    image = os.path.abspath(args.image)
-    if not os.path.isfile(image):
-        sys.exit("No image " + image)
+    if args.runs < 0:
+        parser.error("--runs: 0 or more")
+    args.methods = ["%s-%s" % (d, c) for d in deltas for c in codings]
+    args.codings = codings
+    args.version_list = versions
 
+
+def combination(image, args):
+    """The table for one image (args as check_options leaves them): returns
+    (the table's lines, the CSV's lines, the file stem to save them as)."""
+    versions, codings, methods = args.version_list, args.codings, args.methods
     import viewer_support as vs
     rgb = vs.read_image(image)
     ydim, xdim = rgb.shape[:2]
@@ -152,9 +163,12 @@ def main():
 
     # ---- The table ----
     name = os.path.basename(image)
+    timed = args.runs > 0
     lines = ["%s   %d x %d   (ratio = compressed / raw 24-bit, %s bytes)" % (name, xdim, ydim, format(raw, ",")),
-             "%s, %d logical processors; %s %s; times in ms, steady state (%d runs timed, divided by %d, after a warm-up)"
-             % (rt.processor_name(), os.cpu_count(), rt.platform.system(), rt.platform.release(), args.runs, args.runs)]
+             "%s, %d logical processors; %s %s; %s"
+             % (rt.processor_name(), os.cpu_count(), rt.platform.system(), rt.platform.release(),
+                "times in ms, steady state (%d runs timed, divided by %d, after a warm-up)" % (args.runs, args.runs) if timed
+                else "ratios only (no timing: each setting coded and decoded once)")]
     described = []
     if "native" in infos:
         described.append("Native: NativeWriter / NativeReader, Java %s with %s" % (rt.java_label(infos["native"]), infos["native"].get("native", "?")))
@@ -193,11 +207,11 @@ def main():
         return cell
 
     block("Ratio", ratio_cell, with_check=True)
-    for v in shown:
+    for v in shown if timed else []:
         block("%s encode ms" % rt.TITLES[v], time_cell(v, "encode"))
         block("%s decode ms" % rt.TITLES[v], time_cell(v, "decode"))
 
-    csv = ["image,quant,delta,coding,bands,bytes,ratio," + ",".join("encode_ms_%s,decode_ms_%s" % (v, v) for v in shown) + ",check"]
+    csv = ["image,quant,delta,coding,bands,bytes,ratio," + ",".join("encode_ms_%s,decode_ms_%s" % (v, v) for v in shown) + ",check,raw"]
     for q, n in keys:
         status = check(q, n)
         for m in methods:
@@ -209,15 +223,33 @@ def main():
             for v in shown:
                 rv = row_of(v, q, m, n)
                 times += ["%.1f" % rv["encode"], "%.1f" % rv["decode"]] if rv else ["", ""]
-            csv.append(",".join([name, q, d, c, str(n), str(r["bytes"]), "%.6f" % (r["bytes"] / raw)] + times + [status]))
+            csv.append(",".join([name, q, d, c, str(n), str(r["bytes"]), "%.6f" % (r["bytes"] / raw)] + times + [status, str(raw)]))
 
+    stem = "results_combinations_%s_%s" % (os.path.splitext(name)[0], socket.gethostname().split(".")[0]) + ("_" + args.tag if args.tag else "")
+    return lines, csv, stem
+
+
+def save(lines, csv, stem, folder="."):
+    """The table and its CSV saved as stem.txt and stem.csv in folder."""
+    with open(os.path.join(folder, stem + ".txt"), "w", encoding="utf-8") as f:
+        f.write("\n".join(lines) + "\n")
+    with open(os.path.join(folder, stem + ".csv"), "w", encoding="utf-8") as f:
+        f.write("\n".join(csv) + "\n")
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Every delta / entropy combination on one image (see the top of this file).")
+    parser.add_argument("image")
+    add_options(parser)
+    args = parser.parse_args()
+    check_options(parser, args)
+    image = os.path.abspath(args.image)
+    if not os.path.isfile(image):
+        sys.exit("No image " + image)
+    lines, csv, stem = combination(image, args)
     print()
     print("\n".join(lines))
-    stem = "results_combinations_%s_%s" % (os.path.splitext(name)[0], socket.gethostname().split(".")[0]) + ("_" + args.tag if args.tag else "")
-    with open(stem + ".txt", "w", encoding="utf-8") as f:
-        f.write("\n".join(lines) + "\n")
-    with open(stem + ".csv", "w", encoding="utf-8") as f:
-        f.write("\n".join(csv) + "\n")
+    save(lines, csv, stem)
     print("Saved %s.txt and %s.csv in %s" % (stem, stem, os.getcwd()))
 
 

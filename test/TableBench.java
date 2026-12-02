@@ -28,7 +28,8 @@ import java.security.MessageDigest;
  * timing and the time divided by runs; the same for the decoding (the
  * writers' and readers' "2 runs timed, halved"). The encoding is Save's
  * without its decode check; the decoding is the reader's, from reading the
- * file to the finished image.
+ * file to the finished image. With runs 0, only the first run: the sizes
+ * and checks, no times (0).
  *
  * <pre>
  * java TableBench Writer Reader image quants bands methods runs
@@ -136,7 +137,7 @@ public class TableBench
 						byte[] again = encodeOnce(encode, value, min, w, xdim, ydim, shift, quant, n, delta_type, entropy_type);
 						if(!java.util.Arrays.equals(again, file)) throw new IllegalStateException("The runs coded different files: " + q + " " + m + " " + n);
 					}
-					double encode_ms = (System.nanoTime() - t0) / 1e6 / runs;
+					double encode_ms = (runs > 0) ? (System.nanoTime() - t0) / 1e6 / runs : 0;
 					try(FileOutputStream out = new FileOutputStream(temp)) { out.write(file); }
 
 					// Decoding: the reader made without its window (as ScaleBench
@@ -148,7 +149,7 @@ public class TableBench
 					BufferedImage decoded = (BufferedImage) decodeFile.invoke(r, temp.getPath());
 					t0 = System.nanoTime();
 					for(int run = 0; run < runs; run++) decodeFile.invoke(r, temp.getPath());
-					double decode_ms = (System.nanoTime() - t0) / 1e6 / runs;
+					double decode_ms = (runs > 0) ? (System.nanoTime() - t0) / 1e6 / runs : 0;
 
 					int[] rgb = decoded.getRGB(0, 0, xdim, ydim, null, 0, xdim);
 					boolean lossless = true;

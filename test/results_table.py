@@ -17,7 +17,7 @@ Huffman tables, neighbour Huffman (N) coding) and number of bands asked for:
     --quants LIST   color/pixel pairs          (default 0/0,2/2,3/4)
     --bands LIST    band counts                (default 1,2,4,8)
     --methods LIST  codings                    (default LS-A,LS-T,LS-H,LS-N,Avg-A,Avg-T,Avg-H,Avg-N)
-    --runs N        timed runs per setting     (default 2)
+    --runs N        timed runs per setting     (default 2; 0: sizes and checks only, no times)
     --skip LIST     versions to leave out, e.g. --skip python  (native, java, python)
     --jdk DIR       the JDK for the Java       (default: javac and java on the PATH)
     --tag TEXT      added to the saved files' names, e.g. --tag temurin
@@ -199,7 +199,7 @@ def run_python(image, args):
                     for _ in range(args.runs):
                         if bytes(coder.encode()[0]) != data:
                             raise RuntimeError("the runs coded different files: %s %s %d" % (q, m, n))
-                    encode_ms = (time.perf_counter() - start) * 1000 / args.runs
+                    encode_ms = (time.perf_counter() - start) * 1000 / args.runs if args.runs > 0 else 0.0
                     with open(temp, "wb") as f:
                         f.write(data)
 
@@ -209,7 +209,7 @@ def run_python(image, args):
                         start = time.perf_counter()
                         for _ in range(args.runs):
                             decoder.decode()
-                        decode_ms = (time.perf_counter() - start) * 1000 / args.runs
+                        decode_ms = (time.perf_counter() - start) * 1000 / args.runs if args.runs > 0 else 0.0
                     image_bytes = np.ascontiguousarray(decoded).tobytes()
                     row = dict(key=(q, m, n), bytes=len(data), file_md5=hashlib.md5(data).hexdigest(),
                                image_md5=hashlib.md5(image_bytes).hexdigest(), lossless=image_bytes == original,
