@@ -7,9 +7,10 @@ blue-green and red-green, SET_ID), the same least-squares fit from the rows
 above (delta_mapper's _rf_*, DeltaMapper.RowFit: the window is the RADIUS
 rows above, solved at every EVERY-th pixel along a row), the same bands,
 Apply and Save. Then, in place of the context aware coding, each band's
-channel's deltas are coded as delta_writer2.py codes them: unary strings by
-frequency rank (string_mapper.get_string_list), with string_mapper's
-bit-pair transform kept only if it saves enough (its rule), then a canonical
+channel's deltas are coded much as delta_writer2.py codes them: unary
+strings by frequency rank (string_mapper.get_string_list), with
+string_mapper's bit-pair transform kept for as many passes as make the
+Huffman code smallest (compress_strings_for_huffman), then a canonical
 Huffman code over the string's bytes, one per channel and band (code_mapper's
 regular Huffman code, delta_writer's entropy type 1). No contexts, so a
 channel's coding uses no other channel. Less compression than Simple 2 (on
@@ -32,7 +33,6 @@ from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 
-import arithmetic_mapper as am
 import code_mapper as cm
 import delta_mapper as dm
 import length_coding as lc
@@ -132,9 +132,10 @@ def encode(value, mins, xdim, image_xdim, image_ydim, pixel_shift, pixel_quant, 
 
 
 def huffman_code(delta):
-    """A channel's deltas Huffman coded, as delta_writer2.py codes them:
-    unary strings by frequency rank (string_mapper.get_string_list, the
-    bit-pair transform kept only if it saves enough), then a canonical
+    """A channel's deltas Huffman coded, much as delta_writer2.py codes them:
+    unary strings by frequency rank (string_mapper.get_string_list), the
+    bit-pair transform kept for as many passes as make the Huffman code
+    smallest (string_mapper.compress_strings_for_huffman), then a canonical
     Huffman code over the string's bytes (code_mapper's regular Huffman
     code) (HuffmanWriter.huffmanCode). Layout: int the deltas' minimum, int
     the unary string's bit length, its rank table (delta_mapper.write_table),
@@ -143,8 +144,9 @@ def huffman_code(delta):
     formats before had them Deflated, code_mapper.pack_regular_tables), int
     and the code. Delta 0 isn't used (the band's first value is written
     instead)."""
-    lo, bits, table, string = sm.get_string_list(delta, True)
-    lengths = cm.get_regular_huffman_length(am.get_frequency(string))
+    lo, bits, table, string = sm.get_string_list(delta, False)
+    string, frequency = sm.compress_strings_for_huffman(string)
+    lengths = cm.get_regular_huffman_length(frequency)
     code = cm.pack_regular_code(string, lengths)
     tables = lc.pack_lengths(lengths, cm.REGULAR_MAX_CODE_LENGTH)   # (no Deflate)
     out = DataOutput()

@@ -47,14 +47,20 @@ def get_bytelength(bitlength):
 
 
 @njit
-def _set_data(type_, iterations, bitlength, string):
+def _data_byte(type_, iterations, bitlength):
+    """getDataByte: a string's trailing data byte."""
     if type_ == 1:
         iterations += 16
     odd = bitlength % 8
     extra = 0
     if odd != 0:
         extra = 8 - odd
-    string[string.shape[0] - 1] = (iterations | (extra << 5)) & 0xFF
+    return (iterations | (extra << 5)) & 0xFF
+
+
+@njit
+def _set_data(type_, iterations, bitlength, string):
+    string[string.shape[0] - 1] = _data_byte(type_, iterations, bitlength)
 
 
 def set_data(type_, iterations, bitlength, string):
@@ -574,6 +580,71 @@ def compress_strings(src):
     if length < bit_length - int(bit_length * compress_threshold):
         return dst
     return src.copy()
+
+
+def compress_strings_for_huffman(src):
+    """compressStringsForHuffman: as compress_strings, for a string whose
+    bytes are then Huffman coded (H): the passes made as compress_strings
+    makes them (in the same buffers), but the string kept after the number
+    of them (none too) whose bytes take the fewest bits to Huffman code
+    (huffman_bits; on a tie, the fewer passes). Returns [the string kept
+    (src itself if no pass is), its byte counts (256)]."""
+    src = _u8(src)
+    bit_length = get_bitlength(src)
+    zero_amount = _compression_amount(src, bit_length, 0)
+    one_amount = _compression_amount(src, bit_length, 1)
+    transform = 0 if zero_amount <= one_amount else 1
+    frequency = np.bincount(src, minlength=256).astype(np.int64)
+    if min(zero_amount, one_amount) >= 0:
+        return [src, frequency]
+    best_bits = huffman_bits(frequency)
+    best = src
+    buffers = (np.zeros(len(src) * 2 + 16, dtype=np.uint8), np.zeros(len(src) * 2 + 16, dtype=np.uint8))
+    source = src
+    length = bit_length
+    iterations = 0
+    while True:
+        to = buffers[iterations % 2]   # (pass 1 into the first, then back and forth)
+        length = _compress_bits(source, length, to, transform)
+        iterations += 1
+        amount = _compression_amount(to, length, transform)
+        # The string after this pass: its data bits' bytes, then its data byte.
+        bytelength = get_bytelength(length)
+        counts = np.bincount(to[:bytelength - 1], minlength=256).astype(np.int64)
+        counts[_data_byte(transform, iterations, length)] += 1
+        bits = huffman_bits(counts)
+        if bits < best_bits:
+            best_bits = bits
+            best = to[:bytelength].copy()
+            _set_data(transform, iterations, length, best)
+            frequency = counts
+        source = to
+        if not (amount < 0 and iterations < 15):
+            return [best, frequency]
+
+
+def huffman_bits(frequency):
+    """getHuffmanBits: the bits a Huffman code of a set of byte counts takes,
+    its code lengths not limited: the sum of the weights the Huffman merges
+    make (the same for any Huffman code of the counts; 0 for a single byte
+    value)."""
+    weight = sorted(int(f) for f in frequency if f > 0)
+    merged = []   # (the merged weights come out in order: two queues)
+    head = 0
+    nxt = 0
+    bits = 0
+    for _ in range(len(weight) - 1):
+        pair = []
+        for _ in range(2):
+            if nxt < len(weight) and (head == len(merged) or weight[nxt] <= merged[head]):
+                pair.append(weight[nxt])
+                nxt += 1
+            else:
+                pair.append(merged[head])
+                head += 1
+        merged.append(pair[0] + pair[1])
+        bits += pair[0] + pair[1]
+    return bits
 
 
 def decompress_strings(string):
