@@ -29,7 +29,7 @@ import numpy as np
 from PySide6.QtCore import Qt, QObject, Signal, QSize, QRectF
 from PySide6.QtGui import QImage, QPainter, QAction, QKeySequence, QGuiApplication
 from PySide6.QtWidgets import (QMainWindow, QScrollArea, QWidget, QDialog, QSlider, QLineEdit,
-                               QHBoxLayout, QVBoxLayout, QLabel, QSpinBox, QRadioButton,
+                               QHBoxLayout, QVBoxLayout, QGridLayout, QLabel, QSpinBox, QRadioButton,
                                QButtonGroup, QMessageBox, QApplication)
 
 # Diagnostics: with the environment variable DELTA_STACKS set to a number of
@@ -269,6 +269,40 @@ def make_slider_dialog(parent, title, lo, hi, init, on_change):
     action = QAction(title, parent)
     action.triggered.connect(lambda: _open_dialog(parent, dialog))
     return action, slider
+
+
+def make_sliders_dialog(parent, title, labels, lo, hi, inits, on_changes):
+    """A menu action opening a small dialog with a slider (lo..hi) and its
+    value for each of labels, one below the other, each labelled.
+    on_changes[i] gets slider i's every new value. Returns (action,
+    [sliders])."""
+    dialog = QDialog(parent)
+    dialog.setWindowTitle(title)
+    layout = QGridLayout(dialog)
+    sliders = []
+    for i, (label, init, on_change) in enumerate(zip(labels, inits, on_changes)):
+        slider = QSlider(Qt.Horizontal)
+        slider.setRange(lo, hi)
+        slider.setValue(init)
+        slider.setTickInterval(1)
+        slider.setTickPosition(QSlider.TicksBelow)
+        slider.setMinimumWidth(220)
+        field = QLineEdit(str(init))
+        field.setReadOnly(True)
+        field.setFixedWidth(field.fontMetrics().horizontalAdvance("0000") + 12)
+
+        def changed(v, field=field, on_change=on_change):
+            field.setText(str(v))
+            on_change(v)
+
+        slider.valueChanged.connect(changed)
+        layout.addWidget(QLabel(label), i, 0)
+        layout.addWidget(slider, i, 1)
+        layout.addWidget(field, i, 2)
+        sliders.append(slider)
+    action = QAction(title, parent)
+    action.triggered.connect(lambda: _open_dialog(parent, dialog))
+    return action, sliders
 
 
 def make_spinner_dialog(parent, title, lo, hi, init, on_change):

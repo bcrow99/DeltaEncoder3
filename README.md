@@ -106,7 +106,7 @@ after that it loads from the cache in `__pycache__`.
 | `context_tables.py` | ContextTables | the Context tables coding: each channel's own contexts, fixed tables, rANS |
 | `length_coding.py` | LengthCoding | the table machinery the table codings share: bit streams, canonical Huffman tables, length-limited code lengths, code lengths written compactly |
 | `resize_mapper.py` | ResizeMapper | Pixel Resolution resizing |
-| `smooth_mapper.py` | SmoothMapper | Quantization > Smoothing (generic_writer.py): G, G-R and G-B, each through a bilateral filter or anisotropic diffusion at its own level, before quantizing; in integers, the same image as the Java and C to the bit |
+| `smooth_mapper.py` | SmoothMapper | Quantization > Smoothing (generic_writer.py): G, G-R and G-B, each through a bilateral filter and then anisotropic diffusion at its own levels, before quantizing; in integers, the same image as the Java and C to the bit |
 | `segment_mapper.py` | SegmentMapper | the segmenting and packing the Packet programs use |
 | `pixel_mapper.py` | PixelMapper | per-block context models for the pixels or prediction errors, red/green/blue or green-difference channels, MED or least-squares prediction |
 | `image_mapper.py` | ImageMapper | the pixel-pyramid operators, dilation, area resampling, registration |
@@ -224,7 +224,7 @@ encoding and decoding times (`--runs 0`: the ratios alone).
 combination against LS-A, the cost of more bands, and each image's best
 combination. Each saves its tables as .txt and .csv files (the folder script
 in a folder of its own); the top of each script lists its options. With
-`--smooth 0,b2,b2` (G, G-R and G-B's settings: 0 none, bN bilateral or aN
-anisotropic at level N, 1 to 10), each version smooths the image as its
+`--smooth 0,2,2:1` (G, G-R and G-B's levels, each the bilateral level or
+bilateral:anisotropic, 0 to 10), each version smooths the image as its
 writer's Quantization > Smoothing does, and the checks then compare with the
 smoothed image.

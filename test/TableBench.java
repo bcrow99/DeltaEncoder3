@@ -37,8 +37,8 @@ import java.security.MessageDigest;
  * </pre>
  *
  * smoothing (Quantization &gt; Smoothing, before quantizing): none (the
- * default), or G, G-R and G-B's settings, separated by commas, each 0
- * (none), bN (bilateral, level N) or aN (anisotropic), e.g. 0,b2,b2: the
+ * default), or G, G-R and G-B's levels, separated by commas, each the
+ * bilateral level or bilateral:anisotropic (0 to 10), e.g. 0,2,2:1: the
  * image smoothed as the writer's Apply smooths it (SmoothMapper;
  * NativeEncoder's in C if it's there), and lossless then means the
  * smoothed image back.
@@ -109,14 +109,14 @@ public class TableBench
 			// Smoothed as Apply smooths it (smoothedSource); the decoded
 			// image is then compared with the smoothed one.
 			String[] spec = args[7].split(",");
-			int[] filter = new int[3], level = new int[3];
+			int[] bilateral = new int[3], anisotropic = new int[3];
 			for(int c = 0; c < 3; c++)
-				if(!spec[c].equals("0"))
-				{
-					filter[c] = (spec[c].charAt(0) == 'a') ? SmoothMapper.ANISOTROPIC : SmoothMapper.BILATERAL;
-					level[c]  = Integer.parseInt(spec[c].substring(1));
-				}
-			bgr = smooth(bgr, xdim, ydim, filter, level);
+			{
+				String[] levels = spec[c].split(":");
+				bilateral[c] = Integer.parseInt(levels[0]);
+				if(levels.length > 1) anisotropic[c] = Integer.parseInt(levels[1]);
+			}
+			bgr = smooth(bgr, xdim, ydim, bilateral, anisotropic);
 			for(int k = 0; k < original.length; k++) original[k] = (bgr[0][k] << 16) | (bgr[1][k] << 8) | bgr[2][k];
 		}
 
@@ -208,15 +208,15 @@ public class TableBench
 	 * The writer's smoothing: NativeEncoder's DeltaMapper.smoothNative (the
 	 * C) if there is one and it works, else SmoothMapper.smooth.
 	 *
-	 * @param rgb    the channels
-	 * @param xdim   the width
-	 * @param ydim   the height
-	 * @param filter G, G-R and G-B's filters
-	 * @param level  their levels
+	 * @param rgb         the channels
+	 * @param xdim        the width
+	 * @param ydim        the height
+	 * @param bilateral   G, G-R and G-B's bilateral levels
+	 * @param anisotropic their anisotropic levels
 	 * @return the smoothed channels
 	 * @throws Exception if a step fails
 	 */
-	static int[][] smooth(int[][] rgb, int xdim, int ydim, int[] filter, int[] level) throws Exception
+	static int[][] smooth(int[][] rgb, int xdim, int ydim, int[] bilateral, int[] anisotropic) throws Exception
 	{
 		int threads = Runtime.getRuntime().availableProcessors();
 		try
@@ -227,11 +227,11 @@ public class TableBench
 				Method c = dm.getDeclaredMethod("smoothNative", int[][].class, int.class, int.class, int[].class, int[].class, int[][].class, int.class);
 				c.setAccessible(true);
 				int[][] out = new int[3][rgb[0].length];
-				if((Integer) c.invoke(null, rgb, xdim, ydim, filter, level, out, threads) == 0) return out;
+				if((Integer) c.invoke(null, rgb, xdim, ydim, bilateral, anisotropic, out, threads) == 0) return out;
 			}
 		}
 		catch(NoSuchFieldException | NoSuchMethodException e) { /* DeltaEncoder's DeltaMapper: Java only */ }
-		return SmoothMapper.smooth(rgb, xdim, ydim, filter, level, threads);
+		return SmoothMapper.smooth(rgb, xdim, ydim, bilateral, anisotropic, threads);
 	}
 
 	/**

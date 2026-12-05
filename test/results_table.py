@@ -21,9 +21,9 @@ Huffman tables, neighbour Huffman (N) coding) and number of bands asked for:
     --skip LIST     versions to leave out, e.g. --skip python  (native, java, python)
     --jdk DIR       the JDK for the Java       (default: javac and java on the PATH)
     --tag TEXT      added to the saved files' names, e.g. --tag temurin
-    --smooth SPEC   Quantization > Smoothing   (default none; else G, G-R and G-B's, each 0, bN bilateral or
-                                                aN anisotropic, level N 1 to 10, e.g. 0,b2,b2; then
-                                                "lossless" means the smoothed image back)
+    --smooth SPEC   Quantization > Smoothing   (default none; else G, G-R and G-B's levels, each the bilateral
+                                                level or bilateral:anisotropic, 0 to 10, e.g. 0,2,2:1;
+                                                then "lossless" means the smoothed image back)
 
 The ratio is the file's size over the raw image's (3 bytes a pixel), so
 smaller is better. The times are in milliseconds, as the writers and readers
@@ -96,33 +96,37 @@ def java_label(info):
 
 
 def parse_smooth(text):
-    """--smooth: none, or G, G-R and G-B's filters and levels, separated by
-    commas: 0 (none), bN (bilateral, level N) or aN (anisotropic), e.g.
-    0,b2,b2. Returns ([filters], [levels]) as smooth_mapper's numbers
-    (levels all 0 for none). Raises ValueError if it isn't one."""
+    """--smooth: none, or G, G-R and G-B's levels, separated by commas, each
+    the bilateral level, or bilateral:anisotropic, 0 (not used) to 10, e.g.
+    0,2,2:1. Returns ([bilateral], [anisotropic]) (all 0 for none). Raises
+    ValueError if it isn't one."""
     if text.strip().lower() in ("", "none"):
         return [0, 0, 0], [0, 0, 0]
-    parts = [p.strip().lower() for p in text.split(",")]
-    filters, levels = [], []
+    parts = [p.strip() for p in text.split(",")]
+    bilateral, anisotropic = [], []
     for p in parts:
-        if p == "0":
-            filters.append(0); levels.append(0)
-        elif len(p) > 1 and p[0] in "ba" and p[1:].isdigit() and int(p[1:]) <= 10:
-            filters.append(0 if p[0] == "b" else 1); levels.append(int(p[1:]))
-        else:
+        levels = p.split(":")
+        if len(levels) > 2 or not all(l.isdigit() and int(l) <= 10 for l in levels):
             break
-    if len(parts) != 3 or len(levels) != 3:
-        raise ValueError("smoothing %s: give none, or G, G-R and G-B's settings, each 0, bN (bilateral) or aN (anisotropic), "
-                         "N 1 to 10, e.g. 0,b2,b2" % text)
-    return filters, levels
+        bilateral.append(int(levels[0]))
+        anisotropic.append(int(levels[1]) if len(levels) == 2 else 0)
+    if len(parts) != 3 or len(bilateral) != 3:
+        raise ValueError("smoothing %s: give none, or G, G-R and G-B's levels, each the bilateral level or "
+                         "bilateral:anisotropic, 0 to 10 (e.g. 0,2,2:1)" % text)
+    return bilateral, anisotropic
 
 
 def smooth_text(smooth):
-    """([filters], [levels]) as --smooth writes it: none, or e.g. 0,b2,b2."""
-    filters, levels = smooth
-    if max(levels) == 0:
+    """([bilateral], [anisotropic]) as --smooth writes it: none, or e.g. 0,2,2:1."""
+    bilateral, anisotropic = smooth
+    if max(bilateral) == 0 and max(anisotropic) == 0:
         return "none"
-    return ",".join("0" if l == 0 else "%s%d" % ("ba"[f], l) for f, l in zip(filters, levels))
+    return ",".join(str(b) if a == 0 else "%d:%d" % (b, a) for b, a in zip(bilateral, anisotropic))
+
+
+def smoothing(args):
+    """Whether --smooth smooths anything."""
+    return smooth_text(getattr(args, "smooth", ([0, 0, 0], [0, 0, 0]))) != "none"
 
 
 def run_java(version, folder, image, args):
@@ -207,7 +211,7 @@ def run_python(image, args):
     rgb = vs.read_image(image)
     coder = gw.GenericCoder(rgb, os.path.getsize(image))
     coder.decode_check = False
-    coder.smooth_filter, coder.smooth_level = (list(x) for x in getattr(args, "smooth", ([0, 0, 0], [0, 0, 0])))
+    coder.smooth_bilateral, coder.smooth_anisotropic = (list(x) for x in getattr(args, "smooth", ([0, 0, 0], [0, 0, 0])))
     # Lossless: the image back as it was coded (smoothed, if it was).
     original = np.stack(coder.coding_source(), axis=1).astype(np.uint8).tobytes()
     rows = {}

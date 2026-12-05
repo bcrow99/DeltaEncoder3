@@ -22,9 +22,9 @@ bands (the rows):
     --runs N         timed runs per setting    (default 2; 0: ratios and checks only, no times)
     --jdk DIR        the JDK for the Java      (default: javac and java on the PATH)
     --tag TEXT       added to the saved files' names, e.g. --tag temurin
-    --smooth SPEC    Quantization > Smoothing  (default none; else G, G-R and G-B's, each 0, bN bilateral or
-                                                aN anisotropic, level N 1 to 10, e.g. 0,b2,b2; added to
-                                                the saved files' names)
+    --smooth SPEC    Quantization > Smoothing  (default none; else G, G-R and G-B's levels, each the bilateral
+                                                level or bilateral:anisotropic, 0 to 10, e.g. 0,2,2:1;
+                                                added to the saved files' names)
 
 So that the eight columns fit, the table comes in blocks with the same rows:
 the compression ratio (the file's size over the raw image's, 3 bytes a pixel:
@@ -188,8 +188,8 @@ def combination(image, args):
         described.append("Python: generic_writer.py / generic_reader.py, Python %s" % infos["python"]["python"])
     lines.append("; ".join(described))
     lines.append("Codings: " + ", ".join("%s %s" % (c, CODING_NAMES[c]) for c in codings))
-    if max(args.smooth[1]):
-        lines.append("Smoothed before quantizing (Quantization > Smoothing; G, G-R, G-B): " + rt.smooth_text(args.smooth))
+    if rt.smoothing(args):
+        lines.append("Smoothed before quantizing (Quantization > Smoothing; G, G-R, G-B, bilateral[:anisotropic]): " + rt.smooth_text(args.smooth))
     lines += notes
     lines.append("")
 
@@ -243,9 +243,9 @@ def combination(image, args):
 
 
 def smooth_suffix(args):
-    """The saved files' names' part for --smooth: e.g. _smooth-0-b2-b2, or
-    nothing."""
-    return "_smooth-" + rt.smooth_text(args.smooth).replace(",", "-") if max(args.smooth[1]) else ""
+    """The saved files' names' part for --smooth: e.g. _smooth-0-2-2.1 (for
+    0,2,2:1), or nothing."""
+    return "_smooth-" + rt.smooth_text(args.smooth).replace(",", "-").replace(":", ".") if rt.smoothing(args) else ""
 
 
 def save(lines, csv, stem, folder="."):

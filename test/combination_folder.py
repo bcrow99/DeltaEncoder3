@@ -19,7 +19,7 @@ images, and three more:
     --again          redo images already done  (by default an image with its table in --out is skipped,
                                                 so a stopped run can be started again)
     --jdk DIR, --tag TEXT, --smooth SPEC, --native DIR, --java DIR as combination_table.py
-                     (with --smooth, the default --out ends in it too, e.g. ..._smooth-0-b2-b2)
+                     (with --smooth, the default --out ends in it too, e.g. ..._smooth-0-2-2.1)
 
 Each image's table and CSV go in --out as combinations_<name>_<ext>.txt and
 .csv. Then, from those CSVs (every image in --out, done now or before), the
