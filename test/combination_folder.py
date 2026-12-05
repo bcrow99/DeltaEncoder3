@@ -71,11 +71,39 @@ def table_stem(path):
     return "combinations_%s_%s" % (name, ext[1:].lower())
 
 
-def read_rows(out):
-    """Every per-image CSV in out: [(stem, kind, row dict)]."""
+def covers(csv_path, image, args):
+    """Whether a per-image table made before has every quantization, method
+    and band count asked for now (so the image needn't be run again). A band
+    count the image hasn't room for at a quantization (64 rows a band, as
+    Save allows) counts as its largest, as combination_table.py runs it."""
+    from PIL import Image
+    import delta_mapper as dm
+    import generic_writer as gw
+    import simple_writer2 as sw2
+    have = set()
+    with open(csv_path, newline="", encoding="utf-8") as f:
+        for row in csvlib.DictReader(f):
+            have.add((row["quant"], "%s-%s" % (row["delta"], row["coding"]), int(row["bands"])))
+    with Image.open(image) as im:
+        xdim, ydim = im.size
+    for q in args.quants:
+        h = dm.get_quantized_size(xdim, ydim, int(q.split("/")[1]))[1]
+        most = max(1, min(gw.MAX_BANDS, h // sw2.BAND_MIN_ROWS))
+        for b in args.bands:
+            for m in args.methods:
+                if (q, m, min(b, most)) not in have:
+                    return False
+    return True
+
+
+def read_rows(out, stems=None):
+    """The per-image CSVs in out (those of stems, if given): [(stem, kind,
+    row dict)]."""
     rows = []
     for name in sorted(os.listdir(out)):
         if not (name.startswith("combinations_") and name.endswith(".csv")):
+            continue
+        if stems is not None and name[:-4] not in stems:
             continue
         with open(os.path.join(out, name), newline="", encoding="utf-8") as f:
             for row in csvlib.DictReader(f):
@@ -88,8 +116,9 @@ def read_rows(out):
     return rows
 
 
-def summary(rows, quants, methods, bands, heading):
-    """The summary's lines and CSV lines from the per-image rows."""
+def summary(rows, quants, methods, bands, heading, smoothed=False):
+    """The summary's lines and CSV lines from the per-image rows (smoothed:
+    the tables were made with --smooth)."""
     # Each image's raw size: 3 bytes a pixel of the image as read (the same
     # at every quantization: the ratios are all over it).
     raw = {}
@@ -273,7 +302,8 @@ def summary(rows, quants, methods, bands, heading):
         for (s, k), problems in sorted(check.items()):
             lines.append("  %s.%s: %s" % (s, k, "; ".join(sorted(problems))))
     else:
-        lines.append("Checks: every image ok (each combination decoded to the same image; at 0/0, the original).")
+        lines.append("Checks: every image ok (each combination decoded to the same image; at 0/0, the original%s)."
+                     % (", smoothed" if smoothed else ""))
     return lines, out_csv
 
 
@@ -304,9 +334,12 @@ def main():
     print("%d images in %s; tables to %s" % (len(paths), folder, out))
     for i, path in enumerate(paths, 1):
         stem = table_stem(path)
-        if not args.again and os.path.exists(os.path.join(out, stem + ".csv")):
-            print("[%d/%d] %s: done before" % (i, len(paths), os.path.basename(path)))
-            continue
+        done = os.path.join(out, stem + ".csv")
+        if not args.again and os.path.exists(done):
+            if covers(done, path, args):
+                print("[%d/%d] %s: done before" % (i, len(paths), os.path.basename(path)))
+                continue
+            print("[%d/%d] %s: done before, but without some of the settings asked for now: again" % (i, len(paths), os.path.basename(path)))
         print("[%d/%d] %s ..." % (i, len(paths), os.path.basename(path)), flush=True)
         t0 = time.time()
         try:
@@ -317,12 +350,14 @@ def main():
         ct.save(lines, csv, stem, out)
         print("  %s: %.0f s" % (stem, time.time() - t0), flush=True)
 
-    rows = read_rows(out)
+    # (Only the images in the folder now: tables of images since moved out
+    # are left out.)
+    rows = read_rows(out, {table_stem(p) for p in paths})
     if not rows:
         sys.exit("No tables in " + out)
     heading = ["Folder %s: summary of the combination tables in %s" % (folder, out),
                "Ratios are bytes over the raw image's (3 bytes a pixel): smaller is better.", ""]
-    lines, out_csv = summary(rows, args.quants, args.methods, args.bands, heading)
+    lines, out_csv = summary(rows, args.quants, args.methods, args.bands, heading, ct.rt.smoothing(args))
     with open(os.path.join(out, "summary.txt"), "w", encoding="utf-8") as f:
         f.write("\n".join(lines) + "\n")
     with open(os.path.join(out, "summary.csv"), "w", encoding="utf-8") as f:
