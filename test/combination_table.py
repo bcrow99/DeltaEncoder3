@@ -22,6 +22,9 @@ bands (the rows):
     --runs N         timed runs per setting    (default 2; 0: ratios and checks only, no times)
     --jdk DIR        the JDK for the Java      (default: javac and java on the PATH)
     --tag TEXT       added to the saved files' names, e.g. --tag temurin
+    --smooth SPEC    Quantization > Smoothing  (default none; else G, G-R and G-B's, each 0, bN bilateral or
+                                                aN anisotropic, level N 1 to 10, e.g. 0,b2,b2; added to
+                                                the saved files' names)
 
 So that the eight columns fit, the table comes in blocks with the same rows:
 the compression ratio (the file's size over the raw image's, 3 bytes a pixel:
@@ -35,7 +38,9 @@ times in one timing, divided by N; encoding is Save without its decode check
 versions are run one after another, never at the same time.
 
 The check column (in the ratio block) says "ok" when every combination
-decoded to the same image (at 0/0, the original) and, with more than one
+decoded to the same image (at 0/0, the original, or with --smooth the
+smoothed original: the smoothing is the same, to the bit, in every version)
+and, with more than one
 version, they all wrote the same files; otherwise what differs.
 
 The Java half is test/TableBench.java (see results_table.py, whose runs this
@@ -72,6 +77,7 @@ def add_options(parser):
     parser.add_argument("--runs", type=int, default=2)
     parser.add_argument("--jdk", default=None)
     parser.add_argument("--tag", default="")
+    parser.add_argument("--smooth", default="none")
 
 
 def check_options(parser, args):
@@ -96,6 +102,10 @@ def check_options(parser, args):
             parser.error("quant %s: give it as color/pixel, e.g. 3/4" % q)
     if args.runs < 0:
         parser.error("--runs: 0 or more")
+    try:
+        args.smooth = rt.parse_smooth(args.smooth)
+    except ValueError as e:
+        parser.error(str(e))
     args.methods = ["%s-%s" % (d, c) for d in deltas for c in codings]
     args.codings = codings
     args.version_list = versions
@@ -178,6 +188,8 @@ def combination(image, args):
         described.append("Python: generic_writer.py / generic_reader.py, Python %s" % infos["python"]["python"])
     lines.append("; ".join(described))
     lines.append("Codings: " + ", ".join("%s %s" % (c, CODING_NAMES[c]) for c in codings))
+    if max(args.smooth[1]):
+        lines.append("Smoothed before quantizing (Quantization > Smoothing; G, G-R, G-B): " + rt.smooth_text(args.smooth))
     lines += notes
     lines.append("")
 
@@ -225,8 +237,15 @@ def combination(image, args):
                 times += ["%.1f" % rv["encode"], "%.1f" % rv["decode"]] if rv else ["", ""]
             csv.append(",".join([name, q, d, c, str(n), str(r["bytes"]), "%.6f" % (r["bytes"] / raw)] + times + [status, str(raw)]))
 
-    stem = "results_combinations_%s_%s" % (os.path.splitext(name)[0], socket.gethostname().split(".")[0]) + ("_" + args.tag if args.tag else "")
+    stem = ("results_combinations_%s_%s" % (os.path.splitext(name)[0], socket.gethostname().split(".")[0]) + smooth_suffix(args)
+            + ("_" + args.tag if args.tag else ""))
     return lines, csv, stem
+
+
+def smooth_suffix(args):
+    """The saved files' names' part for --smooth: e.g. _smooth-0-b2-b2, or
+    nothing."""
+    return "_smooth-" + rt.smooth_text(args.smooth).replace(",", "-") if max(args.smooth[1]) else ""
 
 
 def save(lines, csv, stem, folder="."):

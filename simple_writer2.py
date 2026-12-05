@@ -161,12 +161,18 @@ class SimpleCoder2:
         self.channel_min = [0] * 3  # each channel's minimum, in coding order (added back to the difference channels by the reader)
         self.applied = False
 
+    def coding_source(self):
+        """The image to quantize: the original (generic_writer.py's
+        GenericCoder smooths it first, when its Smoothing is on)."""
+        return self.source
+
     def quantized_channels(self, size):
-        """Blue, green and red, resized and quantized."""
+        """Blue, green and red (coding_source), resized and quantized."""
         q = [None] * 3
+        src = self.coding_source()
 
         def one(i):
-            ch = self.source[i]
+            ch = src[i]
             if self.pixel_quant != 0:
                 ch = rm.resize2(ch, self.image_xdim, size[0], size[1])
             q[i] = np.asarray(dm.quantize_channel(ch, self.pixel_shift), dtype=np.int64)

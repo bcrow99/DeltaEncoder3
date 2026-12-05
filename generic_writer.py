@@ -10,6 +10,13 @@ resize_mapper.resize2 (centred). The Bands menu splits the image into up to
 MAX_BANDS bands of rows that a reader can decode at the same time, for a small
 cost per band boundary.
 
+Quantization > Smoothing smooths the image before it's quantized
+(smooth_mapper: G, G-R and G-B, each with its own filter, bilateral or
+anisotropic, and level, 0, none, to 10): edge-preserving noise reduction,
+which costs a little detail and saves bits. The files are the same
+format (a reader decodes the smoothed image); the smoothing is the same, to
+the bit, as GenericWriter.java's and NativeWriter's.
+
 The Delta menu chooses the deltas:
   LS:  every interior pixel predicted by the least-squares fit from the rows
        above (delta_mapper's _rf_*, DeltaMapper.RowFit: the window is the
@@ -68,6 +75,7 @@ import delta_mapper as dm
 import huffman_writer as hw
 import neighbour_mapper as nm
 import context_tables as ct
+import smooth_mapper as sm
 import viewer_support as vs
 from java_io import DataInput, DataOutput
 from simple_writer import band_start
@@ -230,6 +238,22 @@ class GenericCoder(SimpleCoder2):
         super().__init__(rgb, file_length)
         self.delta_type = DELTA_LS          # the Delta menu
         self.entropy_type = ENTROPY_MIXED   # the Entropy menu
+        self.smooth_filter = [sm.BILATERAL] * 3   # Quantization > Smoothing: G, G-R and G-B's filters
+        self.smooth_level = [0] * 3                # and levels (0: none)
+        self._smoothed = None               # (the smoothed image, and the smoothing it was made with)
+        self._smoothed_with = None
+
+    def coding_source(self):
+        """The image to quantize: the original, or, with any of Smoothing's
+        levels above 0, the original smoothed (smooth_mapper.smooth), kept
+        until the smoothing changes."""
+        if max(self.smooth_level) == 0:
+            return self.source
+        with_ = (tuple(self.smooth_filter), tuple(self.smooth_level))
+        if self._smoothed is None or self._smoothed_with != with_:
+            self._smoothed = sm.smooth(self.source, self.image_xdim, self.image_ydim, self.smooth_filter, self.smooth_level)
+            self._smoothed_with = with_
+        return self._smoothed
 
     def encode(self):
         """(The file's bytes, the seconds the decode check took) (encode)."""
@@ -312,6 +336,25 @@ class GenericWriter:
             quant.addAction(act)
         # Error Correction blends the preview back toward the original by
         # correction/10. Preview only; the saved file is unaffected.
+        # Smoothing (a submenu): the image smoothed before it's quantized
+        # (smooth_mapper): G, G-R and G-B, each with its filter and level (0: none).
+        smooth_menu = quant.addMenu("Smoothing")
+        self.smooth_sliders = []
+        for ch, channel in enumerate(sm.CHANNEL_NAMES):
+            menu = smooth_menu.addMenu(channel)
+            group = QActionGroup(view)
+            group.setExclusive(True)
+            for t, name in enumerate(sm.FILTER_NAMES):
+                a = QAction(name, view, checkable=True)
+                a.setChecked(t == c.smooth_filter[ch])
+                a.triggered.connect(lambda _=False, ch=ch, t=t: self._set_smooth_filter(ch, t))
+                group.addAction(a)
+                menu.addAction(a)
+            menu.addSeparator()
+            act, slider = vs.make_slider_dialog(view, channel + " Smoothing Level", 0, sm.MAX_LEVEL, c.smooth_level[ch],
+                                                lambda v, ch=ch: self._set_smooth_level(ch, v))
+            menu.addAction(act)
+            self.smooth_sliders.append(slider)
         quant.addSeparator()
         act, self.sliders["correction"] = vs.make_slider_dialog(view, "Error Correction", 0, 10, c.correction, self._setter("correction"))
         quant.addAction(act)
@@ -350,6 +393,19 @@ class GenericWriter:
                 self.apply()
         return set_value
 
+    def _set_smooth_filter(self, ch, t):
+        """A Smoothing channel's filter: applies again if that channel is
+        smoothed."""
+        self.coder.smooth_filter[ch] = t
+        if self.coder.smooth_level[ch] > 0:
+            self.apply()
+
+    def _set_smooth_level(self, ch, v):
+        """A Smoothing channel's level: applies again."""
+        self.coder.smooth_level[ch] = v
+        if not self.updating:
+            self.apply()
+
     def _set_bands(self, v):
         self.coder.bands = v
         self.view.set_status(self.coder.band_text())
@@ -357,9 +413,12 @@ class GenericWriter:
     def reset(self):
         c = self.coder
         c.pixel_quant = c.pixel_shift = c.correction = 0
+        c.smooth_level = [0] * 3
         self.updating = True
         for key, slider in self.sliders.items():
             slider.setValue(getattr(c, key))
+        for slider in self.smooth_sliders:
+            slider.setValue(0)
         self.updating = False
         self.apply()
 

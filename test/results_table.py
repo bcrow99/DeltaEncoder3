@@ -21,6 +21,9 @@ Huffman tables, neighbour Huffman (N) coding) and number of bands asked for:
     --skip LIST     versions to leave out, e.g. --skip python  (native, java, python)
     --jdk DIR       the JDK for the Java       (default: javac and java on the PATH)
     --tag TEXT      added to the saved files' names, e.g. --tag temurin
+    --smooth SPEC   Quantization > Smoothing   (default none; else G, G-R and G-B's, each 0, bN bilateral or
+                                                aN anisotropic, level N 1 to 10, e.g. 0,b2,b2; then
+                                                "lossless" means the smoothed image back)
 
 The ratio is the file's size over the raw image's (3 bytes a pixel), so
 smaller is better. The times are in milliseconds, as the writers and readers
@@ -92,6 +95,36 @@ def java_label(info):
     return info.get("java", "?") + (" (%s)" % vendor if vendor else "")
 
 
+def parse_smooth(text):
+    """--smooth: none, or G, G-R and G-B's filters and levels, separated by
+    commas: 0 (none), bN (bilateral, level N) or aN (anisotropic), e.g.
+    0,b2,b2. Returns ([filters], [levels]) as smooth_mapper's numbers
+    (levels all 0 for none). Raises ValueError if it isn't one."""
+    if text.strip().lower() in ("", "none"):
+        return [0, 0, 0], [0, 0, 0]
+    parts = [p.strip().lower() for p in text.split(",")]
+    filters, levels = [], []
+    for p in parts:
+        if p == "0":
+            filters.append(0); levels.append(0)
+        elif len(p) > 1 and p[0] in "ba" and p[1:].isdigit() and int(p[1:]) <= 10:
+            filters.append(0 if p[0] == "b" else 1); levels.append(int(p[1:]))
+        else:
+            break
+    if len(parts) != 3 or len(levels) != 3:
+        raise ValueError("smoothing %s: give none, or G, G-R and G-B's settings, each 0, bN (bilateral) or aN (anisotropic), "
+                         "N 1 to 10, e.g. 0,b2,b2" % text)
+    return filters, levels
+
+
+def smooth_text(smooth):
+    """([filters], [levels]) as --smooth writes it: none, or e.g. 0,b2,b2."""
+    filters, levels = smooth
+    if max(levels) == 0:
+        return "none"
+    return ",".join("0" if l == 0 else "%s%d" % ("ba"[f], l) for f, l in zip(filters, levels))
+
+
 def run_java(version, folder, image, args):
     """Compiles TableBench with the repository's classes and runs it.
     Returns (the INFO line's fields, {(quant, method, bands): row}), or
@@ -119,7 +152,8 @@ def run_java(version, folder, image, args):
             options.append("--enable-native-access=ALL-UNNAMED")
         options += os.environ.get("JAVA_OPTS", "").split()
         command = ([java_cmd] + options + ["-cp", classes, "TableBench", writer, reader, image,
-                   ",".join(args.quants), ",".join(str(b) for b in args.bands), ",".join(args.methods), str(args.runs)])
+                   ",".join(args.quants), ",".join(str(b) for b in args.bands), ",".join(args.methods), str(args.runs),
+                   smooth_text(getattr(args, "smooth", ([0, 0, 0], [0, 0, 0])))])
         # Run from the repository's folder: NativeEncoder's DeltaMapper
         # looks for its library in the folder native there.
         info, rows = {}, {}
@@ -171,9 +205,11 @@ def run_python(image, args):
     except ImportError as e:
         return None, "can't import the Python programs: %s" % e
     rgb = vs.read_image(image)
-    original = rgb.tobytes()
     coder = gw.GenericCoder(rgb, os.path.getsize(image))
     coder.decode_check = False
+    coder.smooth_filter, coder.smooth_level = (list(x) for x in getattr(args, "smooth", ([0, 0, 0], [0, 0, 0])))
+    # Lossless: the image back as it was coded (smoothed, if it was).
+    original = np.stack(coder.coding_source(), axis=1).astype(np.uint8).tobytes()
     rows = {}
     handle, temp = tempfile.mkstemp(prefix="TableBench_", suffix=".bin")
     os.close(handle)
@@ -346,7 +382,12 @@ def main():
     parser.add_argument("--skip", default="")
     parser.add_argument("--jdk", default=None)
     parser.add_argument("--tag", default="")
+    parser.add_argument("--smooth", default="none")
     args = parser.parse_args()
+    try:
+        args.smooth = parse_smooth(args.smooth)
+    except ValueError as e:
+        parser.error(str(e))
     args.quants = [q.strip() for q in args.quants.split(",") if q.strip()]
     args.bands = [int(b) for b in args.bands.split(",") if b.strip()]
     args.methods = [m.strip() for m in args.methods.split(",") if m.strip()]

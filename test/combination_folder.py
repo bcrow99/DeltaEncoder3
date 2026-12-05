@@ -18,7 +18,8 @@ images, and three more:
     --out DIR        where the tables go       (default results_folder_<folder>_<machine> in the current folder)
     --again          redo images already done  (by default an image with its table in --out is skipped,
                                                 so a stopped run can be started again)
-    --jdk DIR, --tag TEXT, --native DIR, --java DIR as combination_table.py
+    --jdk DIR, --tag TEXT, --smooth SPEC, --native DIR, --java DIR as combination_table.py
+                     (with --smooth, the default --out ends in it too, e.g. ..._smooth-0-b2-b2)
 
 Each image's table and CSV go in --out as combinations_<name>_<ext>.txt and
 .csv. Then, from those CSVs (every image in --out, done now or before), the
@@ -290,7 +291,8 @@ def main():
     if not os.path.isdir(folder):
         sys.exit("No folder " + folder)
     machine = socket.gethostname().split(".")[0]
-    out = os.path.abspath(args.out or "results_folder_%s_%s%s" % (os.path.basename(folder.rstrip("\\/")), machine, "_" + args.tag if args.tag else ""))
+    out = os.path.abspath(args.out or "results_folder_%s_%s%s%s" % (os.path.basename(folder.rstrip("\\/")), machine, ct.smooth_suffix(args),
+                                                                   "_" + args.tag if args.tag else ""))
     os.makedirs(out, exist_ok=True)
     if args.heap and "-Xmx" not in os.environ.get("JAVA_OPTS", ""):
         os.environ["JAVA_OPTS"] = (os.environ.get("JAVA_OPTS", "") + " -Xmx" + args.heap).strip()

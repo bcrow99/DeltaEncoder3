@@ -1,86 +1,230 @@
-# DeltaEncoder
-Compressing images by quantizing data, extracting delta values, and then doing compression on the delta values.  Originally the focus was on the deltas, but now concerned more with the entropy encoding. 
+# Delta Writer / Delta Reader (Python)
 
-## Build and run
-
-Compile the `.java` files with any JDK 8 or later, then run the programs
-directly:
+Python (PySide6) versions of DeltaWriter.java and DeltaReader.java, version 1.0.
+They quantize an image, code it as deltas, and save and read Delta format 'D'
+version 1 — the same file format as the Java programs. A file from either
+writer opens in either reader.
 
 ```
-javac *.java
-java DeltaWriter image.png         # compress an image (Save writes foo)
-java DeltaWriter image.png out.dw  # ... Save writes out.dw
-java DeltaReader foo               # view a compressed file
+python3 delta_writer.py [image]      # saves to the file "foo", like the Java version
+python3 delta_reader.py foo
 ```
 
-The writers take an image file (PNG, JPEG, GIF or BMP), or open a file chooser if
-you don't give one, and optionally after it the file to save to. **File > Save**
-writes the compressed image to that file, or if none was given to a file called
-`foo` in the current folder; the matching reader opens it. In SimpleWriter,
-SimpleWriter2, HuffmanWriter, HuffmanWriter2, GenericWriter and PixelWriter,
-**File > Decode Check** (off unless switched on) makes Save also decode what it coded and say
-whether it comes back the same: Save is faster without it, and if a file doesn't
-decode right in its reader, switching it on tells whether the writer or the
-reader is at fault.
+The other writer/reader pairs are ported the same way, with the same file
+formats as their Java versions, and also save to "foo":
 
-| Writer | Reader |
-|---|---|
-| SimpleWriter | SimpleReader |
-| SimpleWriter2 | SimpleReader2 |
-| HuffmanWriter | HuffmanReader |
-| HuffmanWriter2 | HuffmanReader2 |
-| GenericWriter | GenericReader |
-| PacketWriter | PacketReader |
-| DeltaWriter, DeltaWriter2 | DeltaReader |
-| BlockWriter | BlockReader |
+```
+python3 delta_writer2.py [image]     # Delta format, read by delta_reader.py
+python3 simple_writer.py [image]     # Simple format 'S' version 8
+python3 simple_reader.py foo
+python3 simple_writer2.py [image]    # Simple 2 format 'F' version 2
+python3 simple_reader2.py foo
+python3 huffman_writer.py [image]    # Huffman format 'H' version 3 (the reader reads 1 too)
+python3 huffman_reader.py foo
+python3 generic_writer.py [image]    # Simple 2 'F' versions 2 and 3, Context tables 'T' version 2 (the reader reads 1 too), Huffman 'H' versions 3 and 4 (the reader reads 1 and 2 too), Neighbour Huffman 'N' version 3 (the reader reads 1 and 2 too)
+python3 generic_reader.py foo
+python3 block_writer.py [image]      # Block format 'B'
+python3 block_reader.py foo
+python3 packet_writer.py [image]     # Packet format 'P' version 1
+python3 packet_reader.py foo
+python3 pixel_writer.py [image]      # Pixel format 'X' version 5 (the reader reads 1-5)
+python3 pixel_reader.py foo
+```
 
-GenericWriter and GenericReader are NativeEncoder's NativeWriter and
-NativeReader in Java alone (no C library to build). GenericWriter's
-**Quantization > Smoothing** smooths the image before it's quantized
-(SmoothMapper, the same file as NativeEncoder's: red, green and blue, or the
-colour only; a bilateral filter or anisotropic diffusion; level 0 to 10), the
-same image to the bit as NativeWriter's and generic_writer.py's; the file
-format doesn't change. SimpleWriter2's and
-HuffmanWriter's codings in one program (the **Entropy** menu), each with the
-least-squares deltas or the average filter (the **Delta** menu), in up to 64
-bands. They write and read the same files as NativeWriter and NativeReader, byte
-for byte; with the least-squares deltas those are SimpleWriter2's and
-HuffmanWriter's files, so GenericReader opens those too. The Entropy menu also
-has Huffman tables (neighbour Huffman), HuffmanWriter2's coding (and files),
-and Context tables (ContextTables): fixed tables chosen by each delta's
-context in place of the context aware coding's adaptive models. A delta's
-context is the channel's own: its neighbours' activity (the context aware
-coding's buckets) and its second opinion (the median edge detector's distance
-from the prediction). Each channel's deltas are counted once by context, the
-counts written as tables (how finely chosen by the coded size), and the
-deltas rANS coded with them (a table lookup and a multiply a symbol, no
-division). No other channel is used, so all the channels and bands decode at
-the same time. The files are about 1-8% bigger than context aware's (more
-when quantized; smaller than both Huffman codings'), and decode about three
-times as fast (Context tables format 'T' 2; GenericReader still reads
-version 1, which used the context aware coding's contexts).
+simple_writer.py, simple_writer2.py, huffman_writer.py, generic_writer.py and
+pixel_writer.py have **File > Decode Check**, as in Java (off unless switched
+on): Save also decodes what it coded and says whether it comes back the same.
+Save is faster without it; if a file doesn't decode right in its reader,
+switching it on tells whether the writer or the reader is at fault.
 
-HuffmanWriter2 and HuffmanReader2 have a Huffman coding of their own: the
-deltas (least-squares or average, the **Delta** menu) are coded directly, with
-no unary strings, by Huffman tables chosen from each delta's neighbours (how big
-the deltas already coded to its left and above are), so the file needn't say
-which table is used where. In the quietest parts runs of zeros are coded as one
-symbol (as in lossless JPEG-LS) and other deltas two at a time. A delta coded
-on its own has its sign flipped where its neighbours' (left + above) is
-negative, so the tables can give their short codes to the way the
-neighbours go (format version 2: about 1-3% smaller with the average deltas,
-a few tenths of a percent with least squares). Version 3 adds the context
-aware coding's second opinion: how far the median edge detector is from the
-prediction (its JPEG-LS gradient level, 0 to 4 either way) picks the tables
-too, flips a delta's sign where it's negative and breaks the run mode where
-it isn't 0 (about 2% smaller, up to 5% on the finch; the decoder needs the
-values for it, so it decodes a pixel at a time as the channel is rebuilt).
-Versions 1 and 2 files are still read. Its files are
-smaller than HuffmanWriter's on the test photos (7-12% lossless, 1-5% at the
-default quantization), and with the average deltas it codes and decodes about
-twice as fast. It doesn't use Deflate, so the files don't depend on a zlib.
+generic_writer.py and generic_reader.py are GenericWriter.java and
+GenericReader.java (NativeEncoder's NativeWriter and NativeReader in Java
+alone): simple_writer2.py's and huffman_writer.py's codings in one program (the
+**Entropy** menu), each with the least-squares deltas or the average filter
+(the **Delta** menu), in up to 64 bands. Their files are the Java programs',
+byte for byte; with the least-squares deltas those are simple_writer2.py's and
+huffman_writer.py's, so generic_reader.py opens those too. The Entropy menu
+also has Context tables (context_tables.py): fixed tables chosen by each
+delta's own context (its neighbours' activity and its second opinion) in
+place of the context aware coding's adaptive models, the deltas rANS coded
+with them, about 1-8% bigger than context aware and faster to decode, each
+channel on its own (version 2; version 1, with the context aware coding's
+contexts, is read too);
+and Huffman tables, neighbour Huffman (neighbour_mapper.py): the deltas Huffman coded
+with tables chosen by each delta's neighbours, a run mode and pairs in the
+quiet parts, a second opinion (the median edge detector's distance from the
+prediction) picking the tables too, and a delta's sign flipped where that
+(or, where it's 0, the neighbours') is negative (version 3), the same files
+as HuffmanWriter2.java.
 
-HuffmanWriter's and GenericWriter's Huffman files (Huffman formats 3 and 4)
-don't use Deflate either: their code lengths are coded the same compact way.
-HuffmanReader, GenericReader and NativeReader still read the earlier versions
-(1 and 2), whose code lengths were Deflated.
+The Pixel format's ID byte is 'X'; it was 'P' until that turned out to be the
+Packet format's too, so pixel_reader.py explains a 'P' file instead of
+reading it.
+
+Three smaller programs:
+
+```
+python3 comparison.py image.png [scale] [display width]   # delta coder vs JPEG, rate and distortion
+python3 segment_steer_demo.py [dimension] [budget] [workers]  # steered arithmetic coding demo
+python3 test_get_digits.py                                # repeating-decimal demo (asks for a and b)
+```
+
+Requirements: `numpy`, `PySide6`, `opencv-python` (image loading), and `numba`.
+`comparison.py` also uses `pillow` if it's installed, to make JPEGs exactly as
+Java's ImageIO does.
+Numba is optional but strongly recommended: without it everything still works,
+identically, but slowly. The first run compiles the Numba code (about a minute);
+after that it loads from the cache in `__pycache__`.
+
+## Modules
+
+| Module | Java | Contents |
+|---|---|---|
+| `delta_writer.py` | DeltaWriter | `DeltaCoder` (survey, apply, save — usable without a window) and the window |
+| `delta_reader.py` | DeltaReader | `DeltaDecoder` (usable without a window) and the window |
+| `delta_writer2.py` | DeltaWriter2 | `DeltaCoder2`: delta types 6–13 only, String* datatype, map-coding report |
+| `simple_writer.py` | SimpleWriter | `SimpleCoder`: least squares alone, context-aware-coded deltas; each channel's window radius chosen by the analysis |
+| `simple_reader.py` | SimpleReader | `SimpleDecoder` |
+| `simple_writer2.py` | SimpleWriter2 | `SimpleCoder2`: the same coding with the channels green, blue-green, red-green and window radius 10, no analysis |
+| `simple_reader2.py` | SimpleReader2 | `SimpleDecoder2` |
+| `huffman_writer.py` | HuffmanWriter | `HuffmanCoder`: Simple 2 up to the entropy coding, then StringMapper's unary strings and CodeMapper's regular Huffman code per channel; less compression, faster decoding |
+| `huffman_reader.py` | HuffmanReader | `HuffmanDecoder` |
+| `generic_writer.py` | GenericWriter | `GenericCoder`: Simple 2's channels, LS or average deltas, context aware, Context tables, Huffman or neighbour Huffman coded (NativeWriter's files) |
+| `generic_reader.py` | GenericReader | `GenericDecoder`: reads all six (and Simple 2 and Huffman files) |
+| `block_writer.py` | BlockWriter | `BlockCoder`: block map with context-aware-coded deltas; each channel's block size and predictors chosen by the survey |
+| `block_reader.py` | BlockReader | `BlockDecoder` |
+| `packet_writer.py` | PacketWriter | `PacketCoder`: unary strings split into separately compressed packets |
+| `packet_reader.py` | PacketReader | `PacketDecoder` |
+| `pixel_writer.py` | PixelWriter | `PixelCoder`: context-adaptive arithmetic coding of the pixels, block size search |
+| `pixel_reader.py` | PixelReader | `PixelDecoder` |
+| `viewer_support.py` | ViewerSupport | image window with zoom, dialogs, image loading, background jobs |
+| `delta_mapper.py` | DeltaMapper | channel sets, delta types 0–13, maps, context-coded and context-aware-coded deltas, block search |
+| `arithmetic_mapper.py` | ArithmeticMapper | range coder; static, adaptive and context coders; frequency tables |
+| `string_mapper.py` | StringMapper | unary strings and their bit-run compression |
+| `code_mapper.py` | CodeMapper | Huffman ("regular"), Shannon estimate, Deflate |
+| `neighbour_mapper.py` | NeighbourMapper | the neighbour Huffman coding: tables chosen by each delta's neighbours, run mode, pairs |
+| `context_tables.py` | ContextTables | the Context tables coding: each channel's own contexts, fixed tables, rANS |
+| `length_coding.py` | LengthCoding | the table machinery the table codings share: bit streams, canonical Huffman tables, length-limited code lengths, code lengths written compactly |
+| `resize_mapper.py` | ResizeMapper | Pixel Resolution resizing |
+| `smooth_mapper.py` | SmoothMapper | Quantization > Smoothing (generic_writer.py): G, G-R and G-B, each through a bilateral filter or anisotropic diffusion at its own level, before quantizing; in integers, the same image as the Java and C to the bit |
+| `segment_mapper.py` | SegmentMapper | the segmenting and packing the Packet programs use |
+| `pixel_mapper.py` | PixelMapper | per-block context models for the pixels or prediction errors, red/green/blue or green-difference channels, MED or least-squares prediction |
+| `image_mapper.py` | ImageMapper | the pixel-pyramid operators, dilation, area resampling, registration |
+| `probabilistic_mapper.py` | ProbabilisticMapper | steering an exact arithmetic-coding interval, combinadic and c-sequence coders |
+| `fraction_mapper.py` | FractionMapper | `BigFraction` (exact fractions plus the wheel's infinity and bottom), repeating decimal and binary digits |
+| `comparison.py` | Comparison | rate-distortion comparison of the delta coder and JPEG |
+| `segment_steer_demo.py` | SegmentSteerDemo | races candidate targets for ProbabilisticMapper's steering, on separate processes |
+| `test_get_digits.py` | TestGetDigits | interactive demo of the decimal digit functions |
+| `java_io.py` | — | DataInputStream / DataOutputStream equivalents |
+| `numba_support.py` | — | the optional `@njit` and Java-style integer division |
+
+These modules contain only what the Delta programs use. They replace the older
+modules of the same names, so any other Python program that still uses the old
+versions (for functions not here) needs the old files until it is ported.
+
+HiDPI: Qt 6 scales the interface itself on Linux, Windows and macOS, so the Java
+version's font-scaling fallback isn't needed.
+
+## The pixel pyramid
+
+The pixel pyramid ("Average" in the old Java Quantization menu) has been taken
+out of both the Java and the Python Delta programs. Both readers refuse old
+files that used it, with a message. The Pixel programs have it, in Java and
+Python: Quantization > Average in pixel_writer.py codes the red, green and
+blue channels averaged over 1 or 2 levels of 2 x 2 squares, plus a sign bit
+per pixel per level (pixel_mapper.py, with the operators in
+`image_mapper.py`).
+
+## Compatibility testing
+
+The `test` folder has differential tests. A Java program writes random inputs
+along with the Java outputs, and a Python script recomputes every output and
+compares them:
+
+```
+java CoderCheck coders.bin && python3 check_coders.py coders.bin
+java DeltaCheck delta.bin a.png b.png c.png d.png && python3 check_delta.py delta.bin
+```
+
+(Compile the Java with the Java programs' classes on the classpath; run the
+Python from the `test` folder.)
+
+Results when this was written:
+
+- **Coders:** 1,010 cases, all identical. Covered: strings, the static,
+  adaptive and context coders, Huffman, and resizing at every Pixel Resolution.
+- **DeltaMapper:** about 8,000 cases, all identical. Covered: all 14 delta types
+  and their decoders, the map forms, context deltas, smoothing, and the block
+  search.
+- **Whole files:** 700 files saved by both writers at the same settings, all
+  byte-for-byte identical. Covered: 14 delta types × 5 entropy types × 3
+  datatypes; lossless and quantized; odd image sizes; grey images.
+- **Reading:** both readers decode every file (Java, Python and DeltaWriter2)
+  to the same pixels.
+- **FractionMapper (version 2.1):** 20,500 cases plus 129 rounding ties,
+  all identical, and every digit expansion checked against exact
+  arithmetic. Covered: BigFraction arithmetic and comparison including
+  infinity and bottom, to_double, and decimal and binary digit expansions
+  in both directions, including the inputs that overflowed before 2.1.
+- **Comparison, SegmentSteerDemo, TestGetDigits:** the same output as the
+  Java, line for line: Comparison on 4 images plus a half-size run (every
+  number in both the JPEG and delta-coder tables), SegmentSteerDemo's segment
+  and every target's search at 5 segment sizes, and TestGetDigits on 23
+  inputs, including bad and overflowing ones.
+- **PixelMapper:** 640 random cases (sizes 1-139 in each direction, every
+  Color Resolution, block sizes 8-256, all 3 codings and both channel sets),
+  every coded channel byte-for-byte identical and decoding back in both
+  versions, and the block size search choosing the same size from the same
+  table in 160 of them.
+- **Pixel programs:** 31 files from 4 PNGs (a photo, a cat, two synthetic
+  images with odd sizes) saved by the Java and Python writers: the start-up
+  settings plus every coding and channel set and a range of Pixel and Color
+  Resolutions. All byte-for-byte identical, with identical block-size
+  tables. Both readers decode all 62 files, plus 23 version 1 and 2 copies,
+  to the same pixels.
+- **DeltaWriter2, Simple and Block programs:** 420 files from 5 PNGs (odd and
+  even sizes, tiny, grey) saved by the Java and Python writers: every delta
+  type each writer offers, all entropy types, a range of block sizes and
+  predictor sets, Pixel and Color Resolution, and arithmetic block sizes. All
+  byte-for-byte identical, with identical previews, and the startup analysis
+  chose the same delta type, block settings and channel set as the Java for
+  every image. Both readers decode all 840 files to the same pixels.
+
+One difference to expect: JPEG decoders differ, so the same JPEG can load with
+slightly different pixel values in Java and Python, and the saved files then
+differ too (each still reads correctly in both readers). PNGs load identically.
+
+## Result tables
+
+Scripts in the `test` folder make tables of compression ratios and times for
+one image, or a folder of them (run them from this folder; they expect
+DeltaEncoder and NativeEncoder beside it, or `--java` and `--native` to say
+where):
+
+```
+python test/results_table.py scrubjay.jpg   # the generic coder in its three versions
+python test/coding_table.py scrubjay.jpg    # NativeWriter's codings compared
+python test/combination_table.py scrubjay.jpg   # every delta / entropy combination, a column each
+python test/combination_folder.py C:\Users\me\Raw   # the same for every PNG and JPEG in a folder, and a summary
+```
+
+`results_table.py` times NativeWriter/NativeReader, GenericWriter/GenericReader
+and generic_writer.py/generic_reader.py at each quantization, coding (context
+aware, Context tables, Huffman, neighbour Huffman) and number of bands, and checks that all
+three write the same files. `coding_table.py`
+compares NativeWriter's codings (Context aware, Context tables, Huffman and Huffman tables)
+at each quantization, delta type and number of bands. `combination_table.py`
+puts every delta / entropy combination (LS and Avg, each with A, T, H and N)
+in a column of its own, the rows each quantization and number of bands, in
+blocks: the ratios, then each version's (--versions native,java,python)
+encoding and decoding times (`--runs 0`: the ratios alone).
+`combination_folder.py` makes that table for every PNG and JPEG in a folder
+(ratios alone by default), then a summary: each image's JPEG against its PNG
+(the same name, as made from one raw file), the totals over the folder, each
+combination against LS-A, the cost of more bands, and each image's best
+combination. Each saves its tables as .txt and .csv files (the folder script
+in a folder of its own); the top of each script lists its options. With
+`--smooth 0,b2,b2` (G, G-R and G-B's settings: 0 none, bN bilateral or aN
+anisotropic at level N, 1 to 10), each version smooths the image as its
+writer's Quantization > Smoothing does, and the checks then compare with the
+smoothed image.
