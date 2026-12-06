@@ -8,6 +8,9 @@ by default) beside how far the decoded images are from the originals:
     --results DIR    where the results folders are (default: the current folder)
     --method M       the method whose sizes are shown (default LS-A)
     --tag TEXT       as combination_folder.py's --tag, if its runs had one
+    --reference DIR  compare with the images of the same names in DIR instead
+                     (for a folder of images made from the originals, such as
+                     a denoised set: e.g. Raw/libraw_nr against Raw)
 
 The results folders are found by name, as combination_folder.py names them:
 results_folder_<folder>_<machine>[_smooth-...][_<tag>]. Their quantizations
@@ -60,12 +63,15 @@ def smoothing_of(name, base):
     return m.group(1).replace("-", ",").replace(".", ":") if m else None
 
 
-def errors(image, smooth, quants):
-    """{quant: {sq_rgb, sq_g, sq_colour, n}} for one image at one smoothing."""
+def errors(image, smooth, quants, reference=None):
+    """{quant: {sq_rgb, sq_g, sq_colour, n}} for one image at one smoothing,
+    against the image itself, or reference (an image of the same size)."""
     rgb = vs.read_image(image)
     coder = gw.GenericCoder(rgb, os.path.getsize(image))
     coder.smooth_bilateral, coder.smooth_anisotropic = (list(x) for x in rt.parse_smooth(smooth))
-    original = rgb.astype(np.int64)
+    original = (vs.read_image(reference) if reference else rgb).astype(np.int64)
+    if original.shape != rgb.shape:
+        raise SystemExit("%s and %s aren't the same size" % (image, reference))
     out = {}
     for q in quants:
         coder.pixel_shift, coder.pixel_quant = (int(x) for x in q.split("/"))
@@ -91,7 +97,9 @@ def main():
     parser.add_argument("--results", default=".")
     parser.add_argument("--method", default="LS-A")
     parser.add_argument("--tag", default="")
+    parser.add_argument("--reference", default=None)
     args = parser.parse_args()
+    reference = os.path.abspath(args.reference) if args.reference else None
     folder = os.path.abspath(args.folder)
     machine = socket.gethostname().split(".")[0]
     name = os.path.basename(folder.rstrip("\\/"))
@@ -127,7 +135,11 @@ def main():
             if not sizes:
                 continue
             # This image's errors: kept, or measured now.
-            cache = os.path.join(out, "quality_%s.csv" % stem)
+            ref_image = os.path.join(reference, os.path.basename(image)) if reference else None
+            if ref_image and not os.path.exists(ref_image):
+                print("  %s: no %s: left out" % (os.path.basename(image), ref_image))
+                continue
+            cache = os.path.join(out, "quality_%s%s.csv" % (stem, "_vs_" + os.path.basename(reference.rstrip("\\/")) if reference else ""))
             have = {}
             if os.path.exists(cache):
                 with open(cache, newline="", encoding="utf-8") as f:
@@ -136,7 +148,7 @@ def main():
             missing = [q for q in sizes if q not in have]
             if missing:
                 print("  %s: measuring %s ..." % (os.path.basename(image), ", ".join(missing)), flush=True)
-                have.update(errors(image, smooth, missing))
+                have.update(errors(image, smooth, missing, ref_image))
                 with open(cache, "w", newline="", encoding="utf-8") as f:
                     w = csvlib.writer(f)
                     w.writerow(("quant",) + FIELDS)
@@ -156,8 +168,8 @@ def main():
                 table.append((smooth, q, totals[q]))
 
     # ---- The table ----
-    lines = ["%s: %s files' total ratio (bytes / raw bytes, 1 band) against the decoded images' error from the originals"
-             % (folder, args.method),
+    lines = ["%s: %s files' total ratio (bytes / raw bytes, 1 band) against the decoded images' error from %s"
+             % (folder, args.method, "the images of the same names in " + reference if reference else "the originals"),
              "PSNR in dB (higher is better; inf: exact), over all the images' pixels: RGB, G, colour (G-R and G-B)", ""]
     head = "%-12s %-5s %8s %8s %8s %8s" % ("smoothing", "quant", "ratio", "RGB", "G", "colour")
     lines.append(head)
@@ -174,7 +186,8 @@ def main():
     for smooth, q, t in sorted(table, key=lambda x: x[2]["bytes"] / x[2]["raw"]):
         lines.append("%-12s %-5s %8s %8.2f %8.2f %8.2f" % (smooth, q, ("%.4f" % (t["bytes"] / t["raw"]))[1:],
                      psnr(t["sq_rgb"], 3 * t["n"]), psnr(t["sq_g"], t["n"]), psnr(t["sq_colour"], 2 * t["n"])))
-    stem = "quality_%s_%s" % (name, machine) + ("_" + args.tag if args.tag else "")
+    stem = ("quality_%s_%s" % (name, machine) + ("_" + args.tag if args.tag else "")
+            + ("_vs_" + os.path.basename(reference.rstrip("\\/")) if reference else ""))
     with open(stem + ".txt", "w", encoding="utf-8") as f:
         f.write("\n".join(lines) + "\n")
     with open(stem + ".csv", "w", encoding="utf-8") as f:
