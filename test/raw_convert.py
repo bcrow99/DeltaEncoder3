@@ -13,6 +13,12 @@ Three ways to develop (--tool):
   AHD demosaicing, sRGB, 8 bits per channel, the full image the camera
   records (no crop, no resize), turned upright, LibRaw's default brightness;
   no sharpening, and no noise reduction unless asked for:
+    --demosaic M            AHD (the default), DCB, DHT, AAHD, PPG, VNG or
+                            LINEAR
+    --no-auto-bright        the camera's exposure as it is: LibRaw otherwise
+                            brightens each image by its own amount (until 1%
+                            of it is white), which alone can change a test
+                            file's size by 10 to 20%
     --fbdd off|light|full   FBDD noise reduction, before demosaicing
     --median N              N passes of a 3x3 median on the colour
                             differences, after demosaicing (colour noise only)
@@ -21,8 +27,8 @@ Three ways to develop (--tool):
     --wavelet N             the threshold (e.g. 100 to 400; it's a fixed
                             amount, not relative to the image's noise, so it
                             acts more on clean images than noisy ones)
-  dcraw_emu is found on the PATH, or give --dcraw-emu PATH. --fbdd and
-  --median work with it too.
+  dcraw_emu is found on the PATH, or give --dcraw-emu PATH. --demosaic,
+  --no-auto-bright, --fbdd and --median work with it too.
 - rawtherapee: RawTherapee's rawtherapee-cli, with a processing profile:
     --profile neutral       the camera's white balance, AMaZE demosaicing,
                             nothing else (RawTherapee's neutral defaults: no
@@ -37,10 +43,14 @@ Three ways to develop (--tool):
                             have, for the full frame, the same size as
                             LibRaw's: RawTherapee otherwise drops 4 pixels
                             at each edge)
+    --demosaic M            with a built-in profile, its demosaicing: amaze
+                            (the default), rcd, dcb, lmmse (which also cuts
+                            fine colour, much as colour noise reduction does),
+                            igv, ahd, vng4 or fast
   rawtherapee-cli is found on the PATH, or in C:\\Program Files\\RawTherapee
-  (the newest version there), or give --rawtherapee PATH. Its demosaicing
-  leaves much less false colour than LibRaw's AHD; its images come out a
-  little brighter.
+  (the newest version there), or give --rawtherapee PATH. It uses the
+  camera's exposure (no auto-brightening); its demosaicing leaves less false
+  colour than LibRaw's, and its colours are a little less saturated.
 
 The files:
 
@@ -68,6 +78,8 @@ except ImportError:
 from PIL import Image
 
 RAW = {".arw", ".dng", ".nef", ".cr2", ".cr3", ".raf", ".orf", ".rw2"}
+LIBRAW_DEMOSAIC = {"AHD": 3, "DCB": 4, "DHT": 11, "AAHD": 12, "PPG": 2, "VNG": 1, "LINEAR": 0}   # (dcraw_emu's -q numbers)
+RT_DEMOSAIC = ("amaze", "rcd", "dcb", "lmmse", "igv", "ahd", "vng4", "fast")
 JPEG_QUALITY = 90
 PNG_LEVEL = 6
 FBDD_LEVELS = ("off", "light", "full")
@@ -83,7 +95,7 @@ Enabled=true
 Setting=Camera
 
 [RAW Bayer]
-Method=amaze
+Method=%(demosaic)s
 Border=0
 """
 DENOISE = """
@@ -106,27 +118,30 @@ Passes=1
 PROFILES = {"neutral": PROFILE_HEAD, "chroma": PROFILE_HEAD + DENOISE % 0, "nr": PROFILE_HEAD + DENOISE % 30}
 
 
-def develop_libraw(path, fbdd="off", median=0):
+def develop_libraw(path, fbdd="off", median=0, demosaic="AHD", auto_bright=True):
     """The raw file's image through rawpy: 8-bit sRGB, height x width x 3."""
     import rawpy
     modes = {"off": rawpy.FBDDNoiseReductionMode.Off, "light": rawpy.FBDDNoiseReductionMode.Light,
              "full": rawpy.FBDDNoiseReductionMode.Full}
     with rawpy.imread(path) as raw:
         return raw.postprocess(use_camera_wb=True,
-                               demosaic_algorithm=rawpy.DemosaicAlgorithm.AHD,
+                               demosaic_algorithm=getattr(rawpy.DemosaicAlgorithm, demosaic),
+                               no_auto_bright=not auto_bright,
                                fbdd_noise_reduction=modes[fbdd],
                                median_filter_passes=median,
                                output_color=rawpy.ColorSpace.sRGB,
                                output_bps=8)
 
 
-def develop_dcraw_emu(path, exe, wavelet, fbdd="off", median=0):
+def develop_dcraw_emu(path, exe, wavelet, fbdd="off", median=0, demosaic="AHD", auto_bright=True):
     """The raw file's image through dcraw_emu, with the same settings as
-    develop_libraw (camera white balance, AHD, sRGB, 8 bits) and wavelet
-    noise reduction."""
+    develop_libraw (camera white balance, sRGB, 8 bits) and wavelet noise
+    reduction."""
     with tempfile.TemporaryDirectory() as tmp:
         out = os.path.join(tmp, "image.tiff")
-        cmd = [exe, "-w", "-q", "3", "-o", "1", "-T", "-Z", out]
+        cmd = [exe, "-w", "-q", str(LIBRAW_DEMOSAIC[demosaic]), "-o", "1", "-T", "-Z", out]
+        if not auto_bright:
+            cmd += ["-W"]
         if wavelet:
             cmd += ["-n", str(wavelet)]
         if fbdd != "off":
@@ -177,6 +192,8 @@ def main():
     parser.add_argument("--median", type=int, default=0)
     parser.add_argument("--wavelet", type=int, default=0)
     parser.add_argument("--profile", default="neutral")
+    parser.add_argument("--demosaic", default=None)
+    parser.add_argument("--no-auto-bright", action="store_true")
     parser.add_argument("--dcraw-emu", default=None)
     parser.add_argument("--rawtherapee", default=None)
     parser.add_argument("--png-only", action="store_true")
@@ -191,25 +208,36 @@ def main():
         exe = find_rawtherapee(args.rawtherapee)
         if not exe:
             parser.error("rawtherapee-cli not found: install RawTherapee, or give --rawtherapee PATH")
+        demosaic = (args.demosaic or "amaze").lower()
+        if demosaic not in RT_DEMOSAIC:
+            parser.error("--demosaic with rawtherapee: " + ", ".join(RT_DEMOSAIC))
+        if args.no_auto_bright:
+            print("(RawTherapee doesn't auto-brighten: --no-auto-bright changes nothing)")
         if args.profile in PROFILES:
             handle, profile_file = tempfile.mkstemp(suffix=".pp3")
             with os.fdopen(handle, "w") as f:
-                f.write(PROFILES[args.profile])
+                f.write(PROFILES[args.profile] % {"demosaic": demosaic})
             profile = profile_file
         elif os.path.isfile(args.profile):
+            if args.demosaic:
+                parser.error("--demosaic works with the built-in profiles; a .pp3 of your own sets its own")
             profile = args.profile
         else:
             parser.error("--profile: neutral, chroma, nr or a .pp3 file")
         develop = lambda p: develop_rawtherapee(p, exe, profile)     # noqa: E731
-    elif args.tool == "dcraw_emu":
+    else:
+        demosaic = (args.demosaic or "AHD").upper()
+        if demosaic not in LIBRAW_DEMOSAIC:
+            parser.error("--demosaic with LibRaw: " + ", ".join(LIBRAW_DEMOSAIC))
+    if args.tool == "dcraw_emu":
         exe = args.dcraw_emu or shutil.which("dcraw_emu")
         if not exe:
             parser.error("dcraw_emu not found: put LibRaw's bin folder on the PATH, or give --dcraw-emu PATH")
-        develop = lambda p: develop_dcraw_emu(p, exe, args.wavelet, args.fbdd, args.median)   # noqa: E731
-    else:
+        develop = lambda p: develop_dcraw_emu(p, exe, args.wavelet, args.fbdd, args.median, demosaic, not args.no_auto_bright)   # noqa: E731
+    elif args.tool == "libraw":
         if args.wavelet:
             parser.error("--wavelet needs --tool dcraw_emu (rawpy's wavelet noise reduction crashes)")
-        develop = lambda p: develop_libraw(p, args.fbdd, args.median)   # noqa: E731
+        develop = lambda p: develop_libraw(p, args.fbdd, args.median, demosaic, not args.no_auto_bright)   # noqa: E731
 
     try:
         for name in sorted(os.listdir(folder)):
