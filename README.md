@@ -206,6 +206,7 @@ python test/results_table.py scrubjay.jpg   # the generic coder in its three ver
 python test/coding_table.py scrubjay.jpg    # NativeWriter's codings compared
 python test/combination_table.py scrubjay.jpg   # every delta / entropy combination, a column each
 python test/combination_folder.py C:\Users\me\Raw   # the same for every PNG and JPEG in a folder, and a summary
+python test/quality_folder.py C:\Users\me\Raw      # its sizes against the decoded images' error (PSNR), each smoothing
 ```
 
 `results_table.py` times NativeWriter/NativeReader, GenericWriter/GenericReader
@@ -227,4 +228,7 @@ in a folder of its own); the top of each script lists its options. With
 `--smooth 0,2,2:1` (G, G-R and G-B's levels, each the bilateral level or
 bilateral:anisotropic, 0 to 10), each version smooths the image as its
 writer's Quantization > Smoothing does, and the checks then compare with the
-smoothed image.
+smoothed image. `quality_folder.py` then sets each results folder's sizes (the
+plain one's and each --smooth one's) beside the decoded images' error from
+the originals, as PSNR for RGB, green and the colour differences, without
+coding again (every method decodes to the same image).
