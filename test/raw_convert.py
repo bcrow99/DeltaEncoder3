@@ -10,26 +10,38 @@ folder_out.
 Three ways to develop (--tool):
 
 - libraw (the default): LibRaw through rawpy: the camera's white balance,
-  AHD demosaicing, sRGB, 8 bits per channel, the full image the camera
-  records (no crop, no resize), turned upright, LibRaw's default brightness;
-  no sharpening, and no noise reduction unless asked for:
-    --demosaic M            AHD (the default), DCB, DHT, AAHD, PPG, VNG or
-                            LINEAR
-    --no-auto-bright        the camera's exposure as it is: LibRaw otherwise
-                            brightens each image by its own amount (until 1%
-                            of it is white), which alone can change a test
-                            file's size by 10 to 20%
+  DCB demosaicing, sRGB, 8 bits per channel, the full image the camera
+  records (no crop, no resize), turned upright, the camera's exposure as it
+  is; no sharpening, and no noise reduction unless asked for:
+    --demosaic M            DCB (the default: the best of LibRaw's in our
+                            tests), AHD, DHT, AAHD, PPG, VNG or LINEAR
+    --auto-bright           LibRaw's auto-brightening: each image brightened
+                            by its own amount (until 1% of it is white),
+                            which alone can change a test file's size by 10
+                            to 20% (--no-auto-bright, the default, is still
+                            accepted)
     --fbdd off|light|full   FBDD noise reduction, before demosaicing
     --median N              N passes of a 3x3 median on the colour
                             differences, after demosaicing (colour noise only)
+  A DNG's lens shading maps (phones' raw files carry them for their dark
+  corners: up to 4x on a Galaxy S24 Ultra's main camera) are applied to the
+  raw data first, as the DNG says, which LibRaw doesn't do itself.
+    --no-gain-map           leave them out (with rawtherapee too)
 - dcraw_emu: LibRaw's own command-line tool, as libraw, for its wavelet
   noise reduction on the raw data, before demosaicing (rawpy's crashes):
     --wavelet N             the threshold (e.g. 100 to 400; it's a fixed
                             amount, not relative to the image's noise, so it
-                            acts more on clean images than noisy ones)
+                            acts more on clean images than noisy ones).
+                            Off by default: thresholding quantizes in a
+                            wavelet basis ahead of the coder's own
+                            quantization; SmoothMapper did better at
+                            every ISO in the A7 IV ladder test
   dcraw_emu is found on the PATH, or give --dcraw-emu PATH. --demosaic,
-  --no-auto-bright, --fbdd and --median work with it too.
-- rawtherapee: RawTherapee's rawtherapee-cli, with a processing profile:
+  --auto-bright, --fbdd and --median work with it too; a DNG's lens shading
+  maps are not applied.
+- rawtherapee (an option; LibRaw stays the default, being the easiest for
+  anyone to install and script): RawTherapee's rawtherapee-cli, with a
+  processing profile:
     --profile neutral       the camera's white balance, AMaZE demosaicing,
                             nothing else (RawTherapee's neutral defaults: no
                             noise reduction, sharpening or tone curve)
@@ -52,6 +64,20 @@ Three ways to develop (--tool):
   camera's exposure (no auto-brightening); its demosaicing leaves less false
   colour than LibRaw's, and its colours are a little less saturated.
 
+Noise smoothing, after developing, with any tool (SmoothMapper, as the
+writers' Quantization > Smoothing):
+    --smooth iso            levels from each file's ISO, measured on an A7 IV
+                            ISO ladder at this script's brightness (LibRaw,
+                            no auto-brightening): bilateral G, G-R, G-B of
+                            2,3,3 to ISO 200, 2,4,4 at 400, 3,5,5 at 800 and
+                            4,7,7 at 1600 and above (not measured past 1600).
+                            Another camera, or brighter images, may want
+                            other levels: its noise at a given ISO differs
+    --smooth SPEC           the same levels for every file, as the test
+                            scripts' --smooth: "B,B,B" or "B:A,B:A,B:A"
+                            (bilateral:anisotropic for G, G-R, G-B; 0 to 10)
+  Give smoothed images their own folder_out.
+
 The files:
 
 - PNG: lossless, then oxipng at its highest level if pyoxipng is installed
@@ -59,7 +85,7 @@ The files:
 - JPEG: from the same pixels, quality 90, 4:2:0 colour subsampling, optimized
   Huffman tables; --png-only for none.
 
-Needs: pip install rawpy pillow (pyoxipng optional); RawTherapee or LibRaw's
+Needs: pip install rawpy pillow (numba for --smooth; pyoxipng optional); RawTherapee or LibRaw's
 dcraw_emu for those tools.
 """
 import argparse
@@ -67,6 +93,7 @@ import glob
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 
@@ -77,12 +104,17 @@ except ImportError:
     oxipng = None
 from PIL import Image
 
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))   # smooth_mapper, in the folder above
+
 RAW = {".arw", ".dng", ".nef", ".cr2", ".cr3", ".raf", ".orf", ".rw2"}
 LIBRAW_DEMOSAIC = {"AHD": 3, "DCB": 4, "DHT": 11, "AAHD": 12, "PPG": 2, "VNG": 1, "LINEAR": 0}   # (dcraw_emu's -q numbers)
 RT_DEMOSAIC = ("amaze", "rcd", "dcb", "lmmse", "igv", "ahd", "vng4", "fast")
 JPEG_QUALITY = 90
 PNG_LEVEL = 6
 FBDD_LEVELS = ("off", "light", "full")
+# --smooth iso: (up to this ISO, bilateral levels for G, G-R, G-B), from the A7 IV ladder
+# (the steps fall halfway between the ISOs measured, on a log scale).
+SMOOTH_BY_ISO = ((283, (2, 3, 3)), (566, (2, 4, 4)), (1131, (3, 5, 5)), (float("inf"), (4, 7, 7)))
 
 # RawTherapee's built-in profiles (partial profiles: what they don't set
 # stays at RawTherapee's neutral defaults).
@@ -93,6 +125,9 @@ Version=349
 [White Balance]
 Enabled=true
 Setting=Camera
+
+[RAW]
+FlatFieldFromMetaData=%(gain_map)s
 
 [RAW Bayer]
 Method=%(demosaic)s
@@ -118,22 +153,135 @@ Passes=1
 PROFILES = {"neutral": PROFILE_HEAD, "chroma": PROFILE_HEAD + DENOISE % 0, "nr": PROFILE_HEAD + DENOISE % 30}
 
 
-def develop_libraw(path, fbdd="off", median=0, demosaic="AHD", auto_bright=True):
-    """The raw file's image through rawpy: 8-bit sRGB, height x width x 3."""
+def tiff_tag(path, wanted):
+    """The bytes of TIFF tag `wanted` in a DNG's raw image IFD (CFA or linear
+    raw, found through IFD0 and its SubIFDs), or None."""
+    import struct
+    with open(path, "rb") as f:
+        data = f.read()
+    order = "<" if data[:2] == b"II" else ">"
+    sizes = {1: 1, 2: 1, 3: 2, 4: 4, 5: 8, 6: 1, 7: 1, 8: 2, 9: 4, 10: 8, 11: 4, 12: 8, 13: 4}
+    ifds, seen, found = [struct.unpack(order + "I", data[4:8])[0]], set(), None
+    while ifds:
+        offset = ifds.pop()
+        if offset in seen or offset + 2 > len(data):
+            continue
+        seen.add(offset)
+        tags = {}
+        count = struct.unpack(order + "H", data[offset:offset + 2])[0]
+        for i in range(count):
+            entry = data[offset + 2 + 12 * i:offset + 14 + 12 * i]
+            tag, kind, n = struct.unpack(order + "HHI", entry[:8])
+            size = sizes.get(kind, 1) * n
+            where = entry[8:12] if size <= 4 else None
+            if where is None:
+                start = struct.unpack(order + "I", entry[8:12])[0]
+                where = data[start:start + size]
+            tags[tag] = (kind, n, where[:size])
+        if 330 in tags:   # SubIFDs
+            kind, n, value = tags[330]
+            ifds += list(struct.unpack(order + "%dI" % n, value))
+        photometric = struct.unpack(order + "H", tags[262][2][:2])[0] if 262 in tags else None
+        if wanted in tags and photometric in (32803, 34892):   # CFA, linear raw
+            found = tags[wanted][2]
+        next_at = offset + 2 + 12 * count
+        if next_at + 4 <= len(data):
+            ifds.append(struct.unpack(order + "I", data[next_at:next_at + 4])[0])
+    return found
+
+
+def gain_maps(path):
+    """A DNG's GainMap opcodes (OpcodeList2: lens shading, applied to the raw
+    data before demosaicing), each (top, left, bottom, right, plane,
+    row pitch, column pitch, map origin and spacing, map); [] if none, or if
+    every gain is 1."""
+    import struct
+    if not path.lower().endswith(".dng"):
+        return []
+    blob = tiff_tag(path, 51009)
+    if not blob:
+        return []
+    maps = []
+    count, at = struct.unpack(">I", blob[:4])[0], 4
+    for _ in range(count):
+        opcode, _version, _flags, size = struct.unpack(">IIII", blob[at:at + 16])
+        body = blob[at + 16:at + 16 + size]
+        at += 16 + size
+        if opcode != 9:   # GainMap
+            continue
+        top, left, bottom, right, plane, _planes, row_pitch, col_pitch, points_v, points_h = struct.unpack(">10I", body[:40])
+        spacing_v, spacing_h, origin_v, origin_h = struct.unpack(">4d", body[40:72])
+        map_planes = struct.unpack(">I", body[72:76])[0]
+        gains = np.frombuffer(body[76:76 + 4 * points_v * points_h * map_planes], ">f4")
+        gains = gains.reshape(points_v, points_h, map_planes)[..., 0].astype(np.float64)
+        maps.append((top, left, bottom, right, plane, row_pitch, col_pitch,
+                     origin_v, origin_h, spacing_v, spacing_h, gains))
+    if all(np.all(m[-1] == 1) for m in maps):
+        return []
+    return maps
+
+
+def map_gains(gains, rows, cols, height, width, origin_v, origin_h, spacing_v, spacing_h):
+    """The gain map, interpolated bilinearly, at these pixel rows and
+    columns (the map's positions are relative: 0 to 1 over the image)."""
+    v = np.clip(((rows + 0.5) / height - origin_v) / spacing_v, 0, gains.shape[0] - 1)
+    h = np.clip(((cols + 0.5) / width - origin_h) / spacing_h, 0, gains.shape[1] - 1)
+    v0 = np.minimum(v.astype(int), max(gains.shape[0] - 2, 0))
+    h0 = np.minimum(h.astype(int), max(gains.shape[1] - 2, 0))
+    v1 = np.minimum(v0 + 1, gains.shape[0] - 1)
+    h1 = np.minimum(h0 + 1, gains.shape[1] - 1)
+    fv = (v - v0)[:, None]
+    fh = (h - h0)[None, :]
+    return (gains[v0][:, h0] * (1 - fv) * (1 - fh) + gains[v1][:, h0] * fv * (1 - fh)
+            + gains[v0][:, h1] * (1 - fv) * fh + gains[v1][:, h1] * fv * fh)
+
+
+def apply_gain_maps(raw, maps):
+    """Applies a DNG's lens shading maps to rawpy's mosaic in place, at
+    `scale` times the precision (so the gains add no rounding); returns the
+    saturation level LibRaw should then use (user_sat)."""
+    mosaic = raw.raw_image_visible
+    height, width = mosaic.shape
+    black = np.array(raw.black_level_per_channel, np.float64)[raw.raw_colors_visible]
+    white = raw.white_level
+    top_gain = max(float(m[-1].max()) for m in maps)
+    scale = max(1, int((65535 - black.max()) / ((white - black.min()) * top_gain)))
+    gain = np.ones((height, width))
+    for top, left, bottom, right, _plane, row_pitch, col_pitch, ov, oh, sv, sh, gains in maps:
+        rows = np.arange(top, min(bottom, height), row_pitch)
+        cols = np.arange(left, min(right, width), col_pitch)
+        gain[np.ix_(rows, cols)] *= map_gains(gains, rows, cols, height, width, ov, oh, sv, sh)
+    values = black + (mosaic - black) * gain * scale
+    mosaic[...] = np.clip(np.rint(values), 0, 65535).astype(mosaic.dtype)
+    return int(round(black.min() + (white - black.min()) * scale))
+
+
+def develop_libraw(path, fbdd="off", median=0, demosaic="DCB", auto_bright=False, gain_map=True):
+    """The raw file's image through rawpy: 8-bit sRGB, height x width x 3.
+    A DNG's lens shading maps (dark corners, on phones) are applied first,
+    which LibRaw doesn't do itself."""
     import rawpy
     modes = {"off": rawpy.FBDDNoiseReductionMode.Off, "light": rawpy.FBDDNoiseReductionMode.Light,
              "full": rawpy.FBDDNoiseReductionMode.Full}
+    maps = gain_maps(path) if gain_map else []
     with rawpy.imread(path) as raw:
+        saturation = None
+        if maps:
+            if raw.raw_image_visible.ndim != 2:
+                print("(lens shading map not applied: this DNG isn't a mosaic)")
+            else:
+                saturation = apply_gain_maps(raw, maps)
         return raw.postprocess(use_camera_wb=True,
                                demosaic_algorithm=getattr(rawpy.DemosaicAlgorithm, demosaic),
                                no_auto_bright=not auto_bright,
                                fbdd_noise_reduction=modes[fbdd],
                                median_filter_passes=median,
                                output_color=rawpy.ColorSpace.sRGB,
-                               output_bps=8)
+                               output_bps=8,
+                               user_sat=saturation)
 
 
-def develop_dcraw_emu(path, exe, wavelet, fbdd="off", median=0, demosaic="AHD", auto_bright=True):
+def develop_dcraw_emu(path, exe, wavelet, fbdd="off", median=0, demosaic="DCB", auto_bright=False):
     """The raw file's image through dcraw_emu, with the same settings as
     develop_libraw (camera white balance, sRGB, 8 bits) and wavelet noise
     reduction."""
@@ -165,6 +313,48 @@ def develop_rawtherapee(path, exe, profile):
             return np.asarray(im.convert("RGB"))
 
 
+def parse_smooth(spec):
+    """'B,B,B' or 'B:A,B:A,B:A' to (bilateral, anisotropic) level lists."""
+    parts = spec.split(",")
+    if len(parts) != 3:
+        raise ValueError("--smooth: iso, or three levels for G, G-R, G-B, like 0,3,3 or 2:1,4,4")
+    bilateral, anisotropic = [], []
+    for part in parts:
+        levels = part.split(":")
+        b = int(levels[0])
+        a = int(levels[1]) if len(levels) > 1 else 0
+        if not (0 <= b <= 10 and 0 <= a <= 10) or len(levels) > 2:
+            raise ValueError("--smooth: each level 0 to 10, like 0,3,3 or 2:1,4,4")
+        bilateral.append(b)
+        anisotropic.append(a)
+    return bilateral, anisotropic
+
+
+def levels_for_iso(iso):
+    """--smooth iso's bilateral levels for an ISO."""
+    for top, levels in SMOOTH_BY_ISO:
+        if iso <= top:
+            return list(levels)
+
+
+def raw_iso(path):
+    """The ISO a raw file was taken at (LibRaw's reading of it)."""
+    import rawpy
+    with rawpy.imread(path) as raw:
+        if not hasattr(raw, "other"):
+            raise RuntimeError("--smooth iso needs a newer rawpy (0.25 or later) to read the ISO")
+        return raw.other.iso_speed
+
+
+def smooth_rgb(rgb, bilateral, anisotropic):
+    """An 8-bit height x width x 3 image through SmoothMapper."""
+    import smooth_mapper
+    height, width = rgb.shape[:2]
+    channels = [rgb[..., c].reshape(-1).astype(np.int64) for c in range(3)]
+    out = smooth_mapper.smooth(channels, width, height, bilateral, anisotropic)
+    return np.stack([c.reshape(height, width) for c in out], 2).astype(np.uint8)
+
+
 def run(cmd):
     """Runs a command; raises with its output if it fails."""
     p = subprocess.run(cmd, capture_output=True, text=True)
@@ -193,11 +383,20 @@ def main():
     parser.add_argument("--wavelet", type=int, default=0)
     parser.add_argument("--profile", default="neutral")
     parser.add_argument("--demosaic", default=None)
-    parser.add_argument("--no-auto-bright", action="store_true")
+    parser.add_argument("--auto-bright", action="store_true")
+    parser.add_argument("--no-auto-bright", action="store_true")     # the default; still accepted
     parser.add_argument("--dcraw-emu", default=None)
     parser.add_argument("--rawtherapee", default=None)
     parser.add_argument("--png-only", action="store_true")
+    parser.add_argument("--smooth", default=None)
+    parser.add_argument("--no-gain-map", action="store_true")
     args = parser.parse_args()
+    fixed_smooth = None
+    if args.smooth and args.smooth.lower() != "iso":
+        try:
+            fixed_smooth = parse_smooth(args.smooth)
+        except ValueError as e:
+            parser.error(str(e))
     folder = args.folder
     out = args.folder_out or folder
     os.makedirs(out, exist_ok=True)
@@ -211,12 +410,12 @@ def main():
         demosaic = (args.demosaic or "amaze").lower()
         if demosaic not in RT_DEMOSAIC:
             parser.error("--demosaic with rawtherapee: " + ", ".join(RT_DEMOSAIC))
-        if args.no_auto_bright:
-            print("(RawTherapee doesn't auto-brighten: --no-auto-bright changes nothing)")
+        if args.auto_bright:
+            parser.error("--auto-bright is LibRaw's: RawTherapee uses the camera's exposure")
         if args.profile in PROFILES:
             handle, profile_file = tempfile.mkstemp(suffix=".pp3")
             with os.fdopen(handle, "w") as f:
-                f.write(PROFILES[args.profile] % {"demosaic": demosaic})
+                f.write(PROFILES[args.profile] % {"demosaic": demosaic, "gain_map": str(not args.no_gain_map).lower()})
             profile = profile_file
         elif os.path.isfile(args.profile):
             if args.demosaic:
@@ -226,18 +425,21 @@ def main():
             parser.error("--profile: neutral, chroma, nr or a .pp3 file")
         develop = lambda p: develop_rawtherapee(p, exe, profile)     # noqa: E731
     else:
-        demosaic = (args.demosaic or "AHD").upper()
+        demosaic = (args.demosaic or "DCB").upper()
+        if args.auto_bright and args.no_auto_bright:
+            parser.error("--auto-bright or --no-auto-bright, not both")
         if demosaic not in LIBRAW_DEMOSAIC:
             parser.error("--demosaic with LibRaw: " + ", ".join(LIBRAW_DEMOSAIC))
     if args.tool == "dcraw_emu":
         exe = args.dcraw_emu or shutil.which("dcraw_emu")
         if not exe:
             parser.error("dcraw_emu not found: put LibRaw's bin folder on the PATH, or give --dcraw-emu PATH")
-        develop = lambda p: develop_dcraw_emu(p, exe, args.wavelet, args.fbdd, args.median, demosaic, not args.no_auto_bright)   # noqa: E731
+        develop = lambda p: develop_dcraw_emu(p, exe, args.wavelet, args.fbdd, args.median, demosaic, args.auto_bright)   # noqa: E731
     elif args.tool == "libraw":
         if args.wavelet:
             parser.error("--wavelet needs --tool dcraw_emu (rawpy's wavelet noise reduction crashes)")
-        develop = lambda p: develop_libraw(p, args.fbdd, args.median, demosaic, not args.no_auto_bright)   # noqa: E731
+        develop = lambda p: develop_libraw(p, args.fbdd, args.median, demosaic, args.auto_bright,
+                                                not args.no_gain_map)   # noqa: E731
 
     try:
         for name in sorted(os.listdir(folder)):
@@ -252,6 +454,17 @@ def main():
             t0 = time.time()
             try:
                 rgb = develop(os.path.join(folder, name))
+                smoothing = ""
+                if args.smooth:
+                    if fixed_smooth:
+                        bilateral, anisotropic = fixed_smooth
+                    else:
+                        iso = raw_iso(os.path.join(folder, name))
+                        bilateral, anisotropic = levels_for_iso(iso), [0, 0, 0]
+                        smoothing = "ISO %g, " % iso
+                    rgb = smooth_rgb(rgb, bilateral, anisotropic)
+                    smoothing += "smoothed %s, " % ",".join("%d:%d" % ba if ba[1] else "%d" % ba[0]
+                                                            for ba in zip(bilateral, anisotropic))
             except RuntimeError as e:
                 print("%s: not converted: %s" % (name, e))
                 continue
@@ -261,7 +474,7 @@ def main():
                 oxipng.optimize(png, level=PNG_LEVEL, strip=oxipng.StripChunks.safe())
             if not args.png_only:
                 image.save(jpg, quality=JPEG_QUALITY, subsampling=2, optimize=True)
-            print("%s: %d x %d, png %.1f MB%s, %.0f s" % (name, image.width, image.height, os.path.getsize(png) / 1e6,
+            print("%s: %d x %d, %spng %.1f MB%s, %.0f s" % (name, image.width, image.height, smoothing, os.path.getsize(png) / 1e6,
                   "" if args.png_only else ", jpg %.1f MB" % (os.path.getsize(jpg) / 1e6), time.time() - t0), flush=True)
     finally:
         if profile_file:

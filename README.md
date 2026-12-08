@@ -230,8 +230,11 @@ in a folder of its own); the top of each script lists its options. With
 bilateral:anisotropic, 0 to 10), each version smooths the image as its
 writer's Quantization > Smoothing does, and the checks then compare with the
 smoothed image. `raw_convert.py` makes such a folder's images from raw camera files, all
-developed alike (LibRaw through rawpy by default; LibRaw's dcraw_emu for its
-wavelet noise reduction; or RawTherapee's rawtherapee-cli with a profile). `quality_folder.py` then sets each results folder's sizes (the
+developed alike (LibRaw through rawpy by default, with DCB demosaicing and the
+camera's exposure, and a DNG's lens shading maps applied, as phones need; LibRaw's dcraw_emu for its wavelet noise reduction; or
+RawTherapee's rawtherapee-cli with a profile); `--smooth iso` smooths each
+image at levels set by its ISO (measured on an A7 IV), `--smooth 0,3,3` at
+levels of your own. `quality_folder.py` then sets each results folder's sizes (the
 plain one's and each --smooth one's) beside the decoded images' error from
 the originals, as PSNR for RGB, green and the colour differences, without
 coding again (every method decodes to the same image).
