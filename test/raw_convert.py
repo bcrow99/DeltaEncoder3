@@ -68,9 +68,12 @@ Noise smoothing, after developing, with any tool (SmoothMapper, as the
 writers' Quantization > Smoothing):
     --smooth iso            levels from each file's ISO, measured on an A7 IV
                             ISO ladder at this script's brightness (LibRaw,
-                            no auto-brightening): bilateral G, G-R, G-B of
-                            2,3,3 to ISO 200, 2,4,4 at 400, 3,5,5 at 800 and
-                            4,7,7 at 1600 and above (not measured past 1600).
+                            no auto-brightening), as for --smooth SPEC:
+                            0:1,1:2,1:2 to ISO 200, 0:2,4,4 at 400,
+                            0:2,2:4,2:4 at 800 and 0:3,3:5,3:5 at 1600 and
+                            above (not measured past 1600). G takes the
+                            anisotropic filter alone (0.5 to 1 dB better
+                            than the bilateral below ISO 800)
                             Another camera, or brighter images, may want
                             other levels: its noise at a given ISO differs
     --smooth SPEC           the same levels for every file, as the test
@@ -112,9 +115,12 @@ RT_DEMOSAIC = ("amaze", "rcd", "dcb", "lmmse", "igv", "ahd", "vng4", "fast")
 JPEG_QUALITY = 90
 PNG_LEVEL = 6
 FBDD_LEVELS = ("off", "light", "full")
-# --smooth iso: (up to this ISO, bilateral levels for G, G-R, G-B), from the A7 IV ladder
-# (the steps fall halfway between the ISOs measured, on a log scale).
-SMOOTH_BY_ISO = ((283, (2, 3, 3)), (566, (2, 4, 4)), (1131, (3, 5, 5)), (float("inf"), (4, 7, 7)))
+# --smooth iso: (up to this ISO, (bilateral, anisotropic) levels for G, G-R, G-B), the best
+# found on the A7 IV ladder (the steps fall halfway between the ISOs measured, on a log scale).
+SMOOTH_BY_ISO = ((283, ((0, 1), (1, 2), (1, 2))),
+                 (566, ((0, 2), (4, 0), (4, 0))),
+                 (1131, ((0, 2), (2, 4), (2, 4))),
+                 (float("inf"), ((0, 3), (3, 5), (3, 5))))
 
 # RawTherapee's built-in profiles (partial profiles: what they don't set
 # stays at RawTherapee's neutral defaults).
@@ -331,10 +337,11 @@ def parse_smooth(spec):
 
 
 def levels_for_iso(iso):
-    """--smooth iso's bilateral levels for an ISO."""
+    """--smooth iso's levels for an ISO: (bilateral, anisotropic) lists for
+    G, G-R, G-B."""
     for top, levels in SMOOTH_BY_ISO:
         if iso <= top:
-            return list(levels)
+            return [b for b, _ in levels], [a for _, a in levels]
 
 
 def raw_iso(path):
@@ -460,7 +467,7 @@ def main():
                         bilateral, anisotropic = fixed_smooth
                     else:
                         iso = raw_iso(os.path.join(folder, name))
-                        bilateral, anisotropic = levels_for_iso(iso), [0, 0, 0]
+                        bilateral, anisotropic = levels_for_iso(iso)
                         smoothing = "ISO %g, " % iso
                     rgb = smooth_rgb(rgb, bilateral, anisotropic)
                     smoothing += "smoothed %s, " % ",".join("%d:%d" % ba if ba[1] else "%d" % ba[0]
