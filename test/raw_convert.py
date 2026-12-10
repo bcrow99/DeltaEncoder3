@@ -66,16 +66,23 @@ Three ways to develop (--tool):
 
 Noise smoothing, after developing, with any tool (SmoothMapper, as the
 writers' Quantization > Smoothing):
-    --smooth iso            levels from each file's ISO, measured on an A7 IV
-                            ISO ladder at this script's brightness (LibRaw,
-                            no auto-brightening), as for --smooth SPEC:
-                            0:1,1:2,1:2 to ISO 200, 0:2,4,4 at 400,
-                            0:2,2:4,2:4 at 800 and 0:3,3:5,3:5 at 1600 and
-                            above (not measured past 1600). G takes the
-                            anisotropic filter alone (0.5 to 1 dB better
-                            than the bilateral below ISO 800)
-                            Another camera, or brighter images, may want
-                            other levels: its noise at a given ISO differs
+    --smooth iso            levels from each file's ISO and camera, measured
+                            on ISO ladders at this script's brightness
+                            (LibRaw, no auto-brightening), as for --smooth
+                            SPEC. Sony A7 IV (three ladders, three lenses,
+                            ISO 100-6400): 1:1,2:1,2:1 at ISO 100,
+                            1:1,2:2,2:2 at 200, 1:2,2:4,2:4 at 400,
+                            2:2,3:5,3:5 at 800, 2:3,3:8,3:8 at 1600,
+                            2:4,4:10,4:10 at 3200, 3:4,6:10,6:10 at 6400
+                            and above. Galaxy S24
+                            Ultra main camera, raw from MotionCam (one
+                            ladder, ISO 100-3200): 2:2,3:9,3:9 at 100,
+                            2:3,4:10,4:10 at 200, 3:3,8:10,8:10 at 400,
+                            4:4,10:10,10:10 at 800, 4:8,10:10,10:10 at 1600,
+                            5:8,10:10,10:10 at 3200 and above. Each ISO
+                            setting takes the nearest; other cameras take
+                            the A7 IV's, which suit a noisier camera, or a
+                            darker exposure, too little
     --smooth SPEC           the same levels for every file, as the test
                             scripts' --smooth: "B,B,B" or "B:A,B:A,B:A"
                             (bilateral:anisotropic for G, G-R, G-B; 0 to 10)
@@ -115,12 +122,28 @@ RT_DEMOSAIC = ("amaze", "rcd", "dcb", "lmmse", "igv", "ahd", "vng4", "fast")
 JPEG_QUALITY = 90
 PNG_LEVEL = 6
 FBDD_LEVELS = ("off", "light", "full")
-# --smooth iso: (up to this ISO, (bilateral, anisotropic) levels for G, G-R, G-B), the best
-# found on the A7 IV ladder (the steps fall halfway between the ISOs measured, on a log scale).
-SMOOTH_BY_ISO = ((283, ((0, 1), (1, 2), (1, 2))),
-                 (566, ((0, 2), (4, 0), (4, 0))),
-                 (1131, ((0, 2), (2, 4), (2, 4))),
-                 (float("inf"), ((0, 3), (3, 5), (3, 5))))
+# --smooth iso, by camera model: (up to this ISO, (bilateral, anisotropic) levels for G, G-R,
+# G-B), the levels that did best on ISO ladders of that camera (the steps fall halfway between
+# the ISOs measured, on a log scale). A camera not listed takes the A7 IV's.
+SMOOTH_BY_ISO = {
+    # Sony A7 IV: the levels with the smallest worst-case loss over three ladders (indoor chart
+    # and map at 53 mm, garden at 24 mm, plaid at 150 mm), ISO 100 to 6400
+    "ILCE-7M4": ((141, ((1, 1), (2, 1), (2, 1))),
+                 (283, ((1, 1), (2, 2), (2, 2))),
+                 (566, ((1, 2), (2, 4), (2, 4))),
+                 (1131, ((2, 2), (3, 5), (3, 5))),
+                 (2263, ((2, 3), (3, 8), (3, 8))),
+                 (4525, ((2, 4), (4, 10), (4, 10))),
+                 (float("inf"), ((3, 4), (6, 10), (6, 10)))),
+    # Samsung Galaxy S24 Ultra, main camera, raw from MotionCam: one ladder, ISO 100 to 3200
+    "SM-S928U": ((141, ((2, 2), (3, 9), (3, 9))),
+                 (283, ((2, 3), (4, 10), (4, 10))),
+                 (566, ((3, 3), (8, 10), (8, 10))),
+                 (1131, ((4, 4), (10, 10), (10, 10))),
+                 (2263, ((4, 8), (10, 10), (10, 10))),
+                 (float("inf"), ((5, 8), (10, 10), (10, 10)))),
+}
+DEFAULT_SMOOTH_CAMERA = "ILCE-7M4"
 
 # RawTherapee's built-in profiles (partial profiles: what they don't set
 # stays at RawTherapee's neutral defaults).
@@ -159,40 +182,56 @@ Passes=1
 PROFILES = {"neutral": PROFILE_HEAD, "chroma": PROFILE_HEAD + DENOISE % 0, "nr": PROFILE_HEAD + DENOISE % 30}
 
 
-def tiff_tag(path, wanted):
-    """The bytes of TIFF tag `wanted` in a DNG's raw image IFD (CFA or linear
-    raw, found through IFD0 and its SubIFDs), or None."""
+def tiff_ifds(path):
+    """The IFDs of a TIFF-based file (IFD0 first, then its SubIFDs and the
+    next IFDs), each a dict of tag: (type, count, value bytes)."""
     import struct
     with open(path, "rb") as f:
         data = f.read()
+    if data[:2] not in (b"II", b"MM"):
+        return
     order = "<" if data[:2] == b"II" else ">"
     sizes = {1: 1, 2: 1, 3: 2, 4: 4, 5: 8, 6: 1, 7: 1, 8: 2, 9: 4, 10: 8, 11: 4, 12: 8, 13: 4}
-    ifds, seen, found = [struct.unpack(order + "I", data[4:8])[0]], set(), None
+    ifds, seen = [struct.unpack(order + "I", data[4:8])[0]], set()
     while ifds:
-        offset = ifds.pop()
-        if offset in seen or offset + 2 > len(data):
+        offset = ifds.pop(0)
+        if offset == 0 or offset in seen or offset + 2 > len(data):   # 0: no more IFDs
             continue
         seen.add(offset)
         tags = {}
         count = struct.unpack(order + "H", data[offset:offset + 2])[0]
         for i in range(count):
             entry = data[offset + 2 + 12 * i:offset + 14 + 12 * i]
+            if len(entry) < 12:
+                break
             tag, kind, n = struct.unpack(order + "HHI", entry[:8])
             size = sizes.get(kind, 1) * n
             where = entry[8:12] if size <= 4 else None
             if where is None:
                 start = struct.unpack(order + "I", entry[8:12])[0]
+                if start + size > len(data):   # not a real entry: skip it
+                    continue
                 where = data[start:start + size]
             tags[tag] = (kind, n, where[:size])
-        if 330 in tags:   # SubIFDs
-            kind, n, value = tags[330]
-            ifds += list(struct.unpack(order + "%dI" % n, value))
-        photometric = struct.unpack(order + "H", tags[262][2][:2])[0] if 262 in tags else None
-        if wanted in tags and photometric in (32803, 34892):   # CFA, linear raw
-            found = tags[wanted][2]
+        yield tags
+        if 330 in tags and len(tags[330][2]) == 4 * tags[330][1]:   # SubIFDs
+            ifds += list(struct.unpack(order + "%dI" % tags[330][1], tags[330][2]))
         next_at = offset + 2 + 12 * count
         if next_at + 4 <= len(data):
             ifds.append(struct.unpack(order + "I", data[next_at:next_at + 4])[0])
+
+
+def tiff_tag(path, wanted):
+    """The bytes of TIFF tag `wanted` in a DNG's raw image IFD (CFA or linear
+    raw, found through IFD0 and its SubIFDs), or None."""
+    import struct
+    found = None
+    for tags in tiff_ifds(path):
+        if 262 in tags and wanted in tags:
+            order = "<" if open(path, "rb").read(2) == b"II" else ">"
+            photometric = struct.unpack(order + "H", tags[262][2][:2])[0]
+            if photometric in (32803, 34892):   # CFA, linear raw
+                found = tags[wanted][2]
     return found
 
 
@@ -336,12 +375,21 @@ def parse_smooth(spec):
     return bilateral, anisotropic
 
 
-def levels_for_iso(iso):
-    """--smooth iso's levels for an ISO: (bilateral, anisotropic) lists for
-    G, G-R, G-B."""
-    for top, levels in SMOOTH_BY_ISO:
+def levels_for_iso(iso, camera=DEFAULT_SMOOTH_CAMERA):
+    """--smooth iso's levels for an ISO and camera model: (bilateral,
+    anisotropic) lists for G, G-R, G-B."""
+    for top, levels in SMOOTH_BY_ISO.get(camera, SMOOTH_BY_ISO[DEFAULT_SMOOTH_CAMERA]):
         if iso <= top:
             return [b for b, _ in levels], [a for _, a in levels]
+
+
+def camera_model(path):
+    """The camera model a TIFF-based raw file (DNG, ARW, NEF, ...) names in
+    its first IFD, or None."""
+    for tags in tiff_ifds(path):
+        model = tags.get(272)
+        return model[2].split(b"\0")[0].decode("ascii", "replace").strip() if model else None
+    return None
 
 
 def raw_iso(path):
@@ -467,8 +515,11 @@ def main():
                         bilateral, anisotropic = fixed_smooth
                     else:
                         iso = raw_iso(os.path.join(folder, name))
-                        bilateral, anisotropic = levels_for_iso(iso)
-                        smoothing = "ISO %g, " % iso
+                        camera = camera_model(os.path.join(folder, name))
+                        if camera not in SMOOTH_BY_ISO:
+                            camera = "%s (no table: %s's levels)" % (camera, DEFAULT_SMOOTH_CAMERA)
+                        bilateral, anisotropic = levels_for_iso(iso, camera)
+                        smoothing = "%s ISO %g, " % (camera, iso)
                     rgb = smooth_rgb(rgb, bilateral, anisotropic)
                     smoothing += "smoothed %s, " % ",".join("%d:%d" % ba if ba[1] else "%d" % ba[0]
                                                             for ba in zip(bilateral, anisotropic))
