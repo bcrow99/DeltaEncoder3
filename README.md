@@ -112,6 +112,8 @@ after that it loads from the cache in `__pycache__`.
 | `image_mapper.py` | ImageMapper | the pixel-pyramid operators, dilation, area resampling, registration |
 | `probabilistic_mapper.py` | ProbabilisticMapper | steering an exact arithmetic-coding interval, combinadic and c-sequence coders |
 | `fraction_mapper.py` | FractionMapper | `BigFraction` (exact fractions plus the wheel's infinity and bottom), repeating decimal and binary digits |
+| `arw_reader.py` | ArwReader | the raw sensor values of a Sony ARW (A7 IV Lossless Comp L), its levels, crop, colour pattern and white balance, with no raw library |
+| `arw_demosaic.py` | ArwDemosaic | Malvar-He-Cutler demosaicing of those into a 16-bit PNG: camera colours (with an ICC profile), white-balanced, or sRGB |
 | `comparison.py` | Comparison | rate-distortion comparison of the delta coder and JPEG |
 | `segment_steer_demo.py` | SegmentSteerDemo | races candidate targets for ProbabilisticMapper's steering, on separate processes |
 | `test_get_digits.py` | TestGetDigits | interactive demo of the decimal digit functions |
@@ -124,6 +126,23 @@ versions (for functions not here) needs the old files until it is ported.
 
 HiDPI: Qt 6 scales the interface itself on Linux, Windows and macOS, so the Java
 version's font-scaling fallback isn't needed.
+
+## Raw camera files
+
+`arw_reader.py` and `arw_demosaic.py` are ArwReader.java and ArwDemosaic.java:
+a Sony ARW to a 16-bit PNG with no raw library, the same file to the byte as
+the Java version (given the same zlib; the pixels are the same whatever the
+zlib). With Numba they are as fast as Java, a few seconds for a 33 MP frame.
+
+```
+python3 arw_demosaic.py file.ARW out.png                    # the camera's linear colours, with an ICC profile
+python3 arw_demosaic.py file.ARW out.png --white-balance    # the same, white-balanced
+python3 arw_demosaic.py file.ARW out.png --srgb             # standard sRGB
+python3 arw_reader.py file.ARW [out.raw]                    # what's in the file; the raw values
+```
+
+`test/raw_convert.py` makes test images from raw files with LibRaw or
+RawTherapee instead (any camera, and smoothing).
 
 ## The pixel pyramid
 
