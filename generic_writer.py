@@ -20,7 +20,8 @@ the bit, as GenericWriter.java's and NativeWriter's.
 Deep images: a 16-bit PNG whose values have more than 8 bits (such as
 arw_demosaic.py's camera colours, 14 bits) is coded at its own precision
 (deep_image.py): Color Resolution then drops up to depth - 1 bits, Smoothing
-is off (it's built for 8-bit values), and the preview shows the values as
+works in a square-root domain where the noise is even (smooth_mapper's deep
+images), and the preview shows the values as
 DeepImage.display_pixels makes them (camera colours with their white
 balance, colour matrix and sRGB curve). The file starts with DeepImage's
 prefix (deep_image.PREFIX_ID, the depth and the PNG's description: profile,
@@ -285,13 +286,13 @@ class GenericCoder(SimpleCoder2):
     def coding_source(self):
         """The image to quantize: the original, or, with any of Smoothing's
         levels above 0, the original smoothed (smooth_mapper.smooth), kept
-        until the smoothing changes. (A deep image is never smoothed:
-        smooth_mapper is built for 8-bit values.)"""
+        until the smoothing changes (a deep image's at its depth)."""
         with_ = (tuple(self.smooth_bilateral), tuple(self.smooth_anisotropic))
-        if (max(with_[0]) == 0 and max(with_[1]) == 0) or self.deep is not None:
+        if max(with_[0]) == 0 and max(with_[1]) == 0:
             return self.source
         if self._smoothed is None or self._smoothed_with != with_:
-            self._smoothed = sm.smooth(self.source, self.image_xdim, self.image_ydim, self.smooth_bilateral, self.smooth_anisotropic)
+            self._smoothed = sm.smooth(self.source, self.image_xdim, self.image_ydim, self.smooth_bilateral, self.smooth_anisotropic,
+                                       depth=self.depth)
             self._smoothed_with = with_
         return self._smoothed
 
@@ -420,11 +421,6 @@ class GenericWriter:
                                                    lambda v, ch=ch: self._set_smoothing("smooth_anisotropic", ch, v)))
             smooth_menu.addAction(act)
             self.smooth_sliders += sliders
-        if c.deep is not None:
-            # smooth_mapper is built for 8-bit values.
-            smooth_menu.setEnabled(False)
-            smooth_menu.setToolTipsVisible(True)
-            smooth_menu.menuAction().setToolTip("Smoothing works on 8-bit images only")
         quant.addSeparator()
         act, self.sliders["correction"] = vs.make_slider_dialog(view, "Error Correction", 0, 10, c.correction, self._setter("correction"))
         quant.addAction(act)

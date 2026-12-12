@@ -144,7 +144,8 @@ python3 arw_reader.py file.ARW [out.raw]                    # what's in the file
 
 generic_writer.py codes these PNGs at their own precision (14 bits for the
 A7 IV), as GenericWriter.java does: Color Resolution goes up to 13, Smoothing
-is off (it's built for 8-bit values), and the preview shows the camera colours
+works in a square-root domain where the sensor's noise is about the same at
+every brightness (smooth_mapper.py), and the preview shows the camera colours
 with their white balance, colour matrix and sRGB curve. The file starts with
 deep_image.py's prefix (the depth and the PNG's description), then is the
 usual format; 8-bit images' files are unchanged. `generic_reader.py file

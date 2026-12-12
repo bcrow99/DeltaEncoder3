@@ -20,6 +20,17 @@ between libraries doesn't matter.)
 - Anisotropic diffusion: Perona-Malik, level passes, lambda 0.2,
   K = 3 level + 5, the values kept in 256ths between passes.
 
+Deep images (more than 8 bits a value: generic_writer.py's 16-bit PNGs, such
+as arw_demosaic.py's linear camera colours) are smoothed in a square-root
+domain: each value v (0 to top = 2^depth - 1) becomes t = round(S sqrt(v /
+top)), S = 255 unit, unit = 2^(depth - 7) (128 at 14 bits), where the
+sensor's noise is about the same size at every brightness, as in the
+gamma-encoded 8-bit images the levels were tuned on. There the filters work
+as on 8-bit values scaled by unit (the range sigma, the diffusion's K and the
+tables' span all times unit), so a level does about what it does to an 8-bit
+image; then t goes back to v = round(top t^2 / S^2), in integers. 8-bit
+images are smoothed exactly as before.
+
 Numba-compiled kernels over ranges of rows, run on the shared thread pool.
 """
 
@@ -51,19 +62,29 @@ def spatial_weights():
     return w
 
 
-def range_weights(level):
-    """The bilateral filter's range weights at a level, for differences 0 to SPAN."""
-    sigma = float(level * level)
+def range_weights(level, unit=1):
+    """The bilateral filter's range weights at a level (sigma level squared
+    times unit), for differences 0 to SPAN unit (unit 1 for 8-bit values; a
+    deep image's scale)."""
+    sigma = float(level * level * unit)
     r2 = 2.0 * sigma * sigma
-    return np.array([math.floor(ONE * math.exp(-float(d * d) / r2) + 0.5) for d in range(SPAN + 1)], dtype=np.int64)
+    d = np.arange(SPAN * unit + 1, dtype=np.float64)
+    return np.floor(ONE * _exp(-(d * d) / r2) + 0.5).astype(np.int64)
 
 
-def step_weights(level):
-    """Anisotropic diffusion's step weights at a level (lambda 0.2), for
-    differences 0 to SPAN."""
-    k = 3 * level + 5
-    k2 = float(k * k)
-    return np.array([math.floor(ONE * math.exp(-float(d * d) / k2) / 5.0 + 0.5) for d in range(SPAN + 1)], dtype=np.int64)
+def step_weights(level, unit=1):
+    """Anisotropic diffusion's step weights at a level (lambda 0.2, K = (3
+    level + 5) unit), for differences 0 to SPAN unit."""
+    k = (3 * level + 5) * unit
+    k2 = float(k) * k
+    d = np.arange(SPAN * unit + 1, dtype=np.float64)
+    return np.floor(ONE * _exp(-(d * d) / k2) / 5.0 + 0.5).astype(np.int64)
+
+
+def _exp(x):
+    """exp of each value, by math.exp (the C library's, as the single values
+    were before), not numpy's own."""
+    return np.array([math.exp(v) for v in x.tolist()], dtype=np.float64)
 
 
 @njit
@@ -90,6 +111,7 @@ def _bilateral_rows(src, dst, xdim, ydim, y0, y1, ws, wr):
 
 @njit
 def _anisotropic_rows(a, b, xdim, ydim, y0, y1, step):
+    end = len(step) - 1   # (the largest difference the table has: SPAN times the unit)
     for y in range(y0, y1):
         for x in range(xdim):
             k = y * xdim + x
@@ -97,16 +119,16 @@ def _anisotropic_rows(a, b, xdim, ydim, y0, y1, step):
             total = 0
             if y > 0:
                 d = a[k - xdim] - v
-                total += step[min(SPAN, (abs(d) + 128) >> 8)] * d
+                total += step[min(end, (abs(d) + 128) >> 8)] * d
             if y < ydim - 1:
                 d = a[k + xdim] - v
-                total += step[min(SPAN, (abs(d) + 128) >> 8)] * d
+                total += step[min(end, (abs(d) + 128) >> 8)] * d
             if x > 0:
                 d = a[k - 1] - v
-                total += step[min(SPAN, (abs(d) + 128) >> 8)] * d
+                total += step[min(end, (abs(d) + 128) >> 8)] * d
             if x < xdim - 1:
                 d = a[k + 1] - v
-                total += step[min(SPAN, (abs(d) + 128) >> 8)] * d
+                total += step[min(end, (abs(d) + 128) >> 8)] * d
             b[k] = v + ((total + ONE // 2) >> 12)
 
 
@@ -116,19 +138,19 @@ def _rows(ydim, threads, body):
     vs.parallel(parts, lambda p: body(ydim * p // parts, ydim * (p + 1) // parts))
 
 
-def bilateral(src, xdim, ydim, level, threads):
+def bilateral(src, xdim, ydim, level, threads, unit=1):
     """The bilateral filter on one channel (int64 array)."""
-    ws, wr = spatial_weights(), range_weights(level)
+    ws, wr = spatial_weights(), range_weights(level, unit)
     src = np.ascontiguousarray(src, dtype=np.int64)
     dst = np.empty_like(src)
     _rows(ydim, threads, lambda y0, y1: _bilateral_rows(src, dst, xdim, ydim, y0, y1, ws, wr))
     return dst
 
 
-def anisotropic(src, xdim, ydim, level, lo, hi, threads):
+def anisotropic(src, xdim, ydim, level, lo, hi, threads, unit=1):
     """Anisotropic diffusion on one channel (int64 array): level passes, in
     256ths, then rounded and kept from lo to hi."""
-    step = step_weights(level)
+    step = step_weights(level, unit)
     u = [np.asarray(src, dtype=np.int64) * 256, np.empty(len(src), dtype=np.int64)]
     for p in range(level):
         a, b = u[p & 1], u[(p + 1) & 1]
@@ -136,15 +158,19 @@ def anisotropic(src, xdim, ydim, level, lo, hi, threads):
     return np.clip((u[level & 1] + 128) >> 8, lo, hi)
 
 
-def smooth(rgb, xdim, ydim, bilateral_levels, anisotropic_levels, threads=None):
+def smooth(rgb, xdim, ydim, bilateral_levels, anisotropic_levels, threads=None, depth=8):
     """Red, green and blue (three flat int64 arrays, 0 to 255), smoothed
     (SmoothMapper.smooth): G, G - R and G - B, each through the bilateral
     filter at its bilateral level, then anisotropic diffusion at its
     anisotropic level (0: that one not used), then red and blue rebuilt from
-    them, kept to 0 to 255. rgb itself if every level is 0."""
+    them, kept to 0 to 255. rgb itself if every level is 0. Deeper values
+    (depth 9 to 16; 0 to 2^depth - 1) are smoothed in the square-root
+    domain (smooth_deep)."""
     if max(bilateral_levels) <= 0 and max(anisotropic_levels) <= 0:
         return rgb
     threads = threads or os.cpu_count() or 1
+    if depth > 8:
+        return smooth_deep(rgb, xdim, ydim, bilateral_levels, anisotropic_levels, threads, depth)
     g = np.asarray(rgb[1], dtype=np.int64)
     ch = [g, g - np.asarray(rgb[0], dtype=np.int64), g - np.asarray(rgb[2], dtype=np.int64)]
     for c in range(3):
@@ -154,3 +180,37 @@ def smooth(rgb, xdim, ydim, bilateral_levels, anisotropic_levels, threads=None):
         if anisotropic_levels[c] > 0:
             ch[c] = anisotropic(ch[c], xdim, ydim, min(anisotropic_levels[c], MAX_LEVEL), lo, 255, threads)
     return [np.clip(ch[0] - ch[1], 0, 255), ch[0].copy(), np.clip(ch[0] - ch[2], 0, 255)]
+
+
+def smooth_deep(rgb, xdim, ydim, bilateral_levels, anisotropic_levels, threads, depth):
+    """smooth for a deep image (SmoothMapper.smoothDeep): into the
+    square-root domain, G, G - R and G - B smoothed there as 8-bit values
+    scaled by unit, red and blue rebuilt (kept to 0 to S), and back."""
+    top, unit = (1 << depth) - 1, 1 << (depth - 7)
+    span = 255 * unit
+    root = root_table(depth)
+    t = [root[np.clip(np.asarray(v, dtype=np.int64), 0, top)] for v in rgb]
+    ch = [t[1], t[1] - t[0], t[1] - t[2]]
+    for c in range(3):
+        lo = 0 if c == 0 else -span
+        if bilateral_levels[c] > 0:
+            ch[c] = bilateral(ch[c], xdim, ydim, min(bilateral_levels[c], MAX_LEVEL), threads, unit)
+        if anisotropic_levels[c] > 0:
+            ch[c] = anisotropic(ch[c], xdim, ydim, min(anisotropic_levels[c], MAX_LEVEL), lo, span, threads, unit)
+    return [square(np.clip(ch[0] - ch[1], 0, span), top, span), square(ch[0], top, span),
+            square(np.clip(ch[0] - ch[2], 0, span), top, span)]
+
+
+def root_table(depth):
+    """Into the square-root domain: for each value v, 0 to top = 2^depth - 1,
+    round(S sqrt(v / top)), S = 255 unit."""
+    top, span = (1 << depth) - 1, 255 << (depth - 7)
+    v = np.arange(top + 1, dtype=np.float64)
+    return np.floor(span * np.sqrt(v / top) + 0.5).astype(np.int64)   # (sqrt and / are IEEE, the same everywhere)
+
+
+def square(t, top, span):
+    """Out of the square-root domain: round(top t^2 / S^2), in integers (halves up)."""
+    t = np.asarray(t, dtype=np.int64)
+    s2 = span * span
+    return (2 * top * t * t + s2) // (2 * s2)
