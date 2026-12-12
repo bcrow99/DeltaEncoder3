@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-generic_reader.py version 1.4 -- GenericReader.java for Python (PySide6).
+generic_reader.py version 1.5 -- GenericReader.java for Python (PySide6).
 
 Reads generic_writer.py's files (and GenericWriter.java's and NativeEncoder's
 NativeWriter's, the same files, and simple_writer2.py's and huffman_writer.py's:
@@ -35,11 +35,20 @@ delta type in the header: Avg, each pixel predicted from (left + above) / 2.
 Then blue, green and red are rebuilt, resized back and packed. See
 generic_writer.encode for the layout.
 
-    python3 generic_reader.py file
+A deep image's file (generic_writer.py: a 16-bit PNG with more than 8 bits a
+value) starts with deep_image.py's prefix: the depth and the PNG's
+description. Its values are rebuilt at that precision and shown as
+DeepImage.display_pixels makes them. With an output file named, the decoded
+image is written there: a deep image as a 16-bit PNG with its description
+(profile, gamma, text entries; the same file as GenericReader.java writes),
+an 8-bit one as an ordinary PNG.
+
+    python3 generic_reader.py file [output.png]
 
 The decoding (class GenericDecoder) is separate from the window:
 
     rgb = GenericDecoder("foo").decode()      # (ydim, xdim, 3) uint8, R, G, B
+                                              # (a deep image's values: deep_values)
 """
 
 import sys
@@ -53,6 +62,7 @@ import generic_writer as gw
 import huffman_writer as hw
 import neighbour_mapper as nm
 import context_tables as ct
+import deep_image
 import resize_mapper as rm
 import simple_writer as sw
 import viewer_support as vs
@@ -119,7 +129,7 @@ class GenericDecoder:
         with open(filename, "rb") as f:
             self._read_header(DataInput(f))
         w, h = self.size
-        print("Image:        %d x %d" % (self.xdim, self.ydim))
+        print("Image:        %d x %d%s" % (self.xdim, self.ydim, ", %d bits" % self.deep.depth if self.deep is not None else ""))
         print("Deltas:       " + gw.DELTA_NAMES[self.delta_type])
         print("Entropy:      " + gw.ENTROPY_NAMES[self.entropy_type])
         if self.bands > 1:
@@ -129,8 +139,14 @@ class GenericDecoder:
     def _read_header(self, inp):
         """The format (so the coding), the image's size, the quantization,
         the delta type, the channels' minimums, the number of bands and their
-        lengths (GenericReader.readHeader)."""
-        ident, version = inp.read_unsigned_byte(), inp.read_unsigned_byte()
+        lengths (GenericReader.readHeader). A deep image's prefix first
+        (deep_image), then the usual header."""
+        ident = inp.read_unsigned_byte()
+        self.deep = None   # a deep image's description
+        if ident == deep_image.PREFIX_ID:
+            self.deep = deep_image.read_prefix(inp, 0, 0, self.filename)
+            ident = inp.read_unsigned_byte()
+        version = inp.read_unsigned_byte()
         if ident == gw.SIMPLE_ID:
             self.entropy_type, ls_version, type_version, fmt = gw.ENTROPY_MIXED, gw.SIMPLE_VERSION, gw.SIMPLE_VERSION_DELTA_TYPE, "Simple 2"
         elif ident == gw.HUFFMAN_ID:
@@ -177,17 +193,22 @@ class GenericDecoder:
 
     def _check_header(self, inp):
         """Reads the header again, checking it's the one the constructor read."""
-        before = (self.xdim, self.ydim, self.bands, self.delta_type, self.entropy_type, list(self.length))
+        before = (self.xdim, self.ydim, self.bands, self.delta_type, self.entropy_type, list(self.length), self.deep is not None)
+        deep = self.deep
         self._read_header(inp)
-        if (self.xdim, self.ydim, self.bands, self.delta_type, self.entropy_type, list(self.length)) != before:
+        if (self.xdim, self.ydim, self.bands, self.delta_type, self.entropy_type, list(self.length), self.deep is not None) != before:
             raise IOError(self.filename + " changed while it was read.")
+        if deep is not None:
+            self.deep = deep   # (the same description: keep the first)
 
     def decode(self):
         """The image as an (ydim, xdim, 3) uint8 array, R, G, B
         (GenericReader.decodeFile): the channels decoded (_decode_mixed, or
         _decode_huffman for Context tables, Huffman and Neighbour Huffman, by the format), then blue, green and red rebuilt,
         resized and shifted. Its time (seconds) is left in took, and the
-        reading's in read_time."""
+        reading's in read_time. A deep image's values (red, green and blue,
+        flat, at its precision) are left in deep_values, and the image
+        returned is its preview."""
         start = time.perf_counter()
         w, h = self.size
         raw = [np.empty(w * h, dtype=np.int64) for _ in range(3)]   # (every value is written)
@@ -195,7 +216,22 @@ class GenericDecoder:
             self._decode_mixed(w, h, raw)
         else:
             self._decode_huffman(w, h, raw)
-        if gw.SET_ID == 7:
+        if self.deep is not None:
+            # A deep image: its values at their precision, the preview made from them.
+            channel = [raw[i] + self.min[i] if gw.CHANNELS[i] > 2 else raw[i] for i in range(3)]
+            bgr = dm.get_blue_green_red(gw.SET_ID, *channel)
+
+            def restore(c):
+                v = bgr[c]
+                if self.pixel_quant != 0:
+                    v = rm.resize2(v, w, self.xdim, self.ydim)
+                if self.pixel_shift != 0:
+                    v = dm.shift(v, self.pixel_shift)
+                bgr[c] = v
+            vs.parallel(3, restore)
+            self.deep_values = bgr
+            rgb = self.deep.display_pixels(bgr[0], bgr[1], bgr[2]).reshape(self.ydim, self.xdim, 3)
+        elif gw.SET_ID == 7:
             # The minimums, blue, green and red, the resizing (if any) and
             # the packing in one pass, in pieces at the same time.
             add = [self.min[i] if gw.CHANNELS[i] > 2 else 0 for i in range(3)]
@@ -350,8 +386,24 @@ class GenericDecoder:
             vs.for_bands(n, vs.ls_bands_at_once(n), rebuild)
 
 
+def write_output(decoder, rgb, output):
+    """Writes the decoded image to output: a deep image as a 16-bit PNG with
+    its description (DeepImage.write_png), an 8-bit one as an ordinary PNG."""
+    d = decoder
+    if d.deep is not None:
+        d.deep.write_png(output, d.deep_values[0], d.deep_values[1], d.deep_values[2], d.xdim, d.ydim)
+    else:
+        import cv2
+        ok, png = cv2.imencode(".png", np.ascontiguousarray(rgb[:, :, ::-1]))
+        if not ok:
+            raise IOError("Can't make a PNG of the image.")
+        png.tofile(output)   # (works with any path on Windows too)
+    print("Wrote %s%s" % (output, " (16-bit PNG, %d bits a value)" % d.deep.depth if d.deep is not None else ""))
+
+
 class GenericReader:
-    def __init__(self, filename):
+    def __init__(self, filename, output=None):
+        self.output = output   # the PNG to write the decoded image to, or None
         try:
             self.decoder = GenericDecoder(filename)
         except Exception as e:
@@ -387,6 +439,11 @@ class GenericReader:
         if not np.array_equal(rgb, self.first):
             print("WARNING: the second decoding differs from the first.")
         d = self.decoder
+        if self.output is not None:
+            try:
+                write_output(d, rgb, self.output)
+            except Exception as e:
+                vs.show_error(self.view, "Can't write %s: %r" % (self.output, e))
         how = ", while decoding." if d.entropy_type == gw.ENTROPY_MIXED else "."
         print("Image rebuilt (%d x %d); the file read in %s, then %s%s" % (
             d.xdim, d.ydim, vs.format_duration(self.first_read), vs.format_duration(d.read_time), how))
@@ -397,12 +454,12 @@ class GenericReader:
 
 
 def main():
-    if len(sys.argv) != 2:
-        print("Usage: python3 generic_reader.py <filename>")
+    if len(sys.argv) not in (2, 3):
+        print("Usage: python3 generic_reader.py <filename> [<output png>]")
         sys.exit(0)
     from PySide6.QtWidgets import QApplication
     app = QApplication(sys.argv)
-    reader = GenericReader(sys.argv[1])
+    reader = GenericReader(sys.argv[1], sys.argv[2] if len(sys.argv) > 2 else None)
     if reader.view is None:
         sys.exit(1)
     sys.exit(app.exec())

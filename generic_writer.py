@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-generic_writer.py version 1.3 -- GenericWriter.java for Python (PySide6).
+generic_writer.py version 1.4 -- GenericWriter.java for Python (PySide6).
 
 simple_writer2.py and huffman_writer.py in one, with a choice of deltas: the
 same image, the same Apply and the same channels (green, blue-green and
@@ -16,6 +16,16 @@ levels, 0, not used, to 10, the bilateral filter first): edge-preserving
 noise reduction, which costs a little detail and saves bits. The files are the same
 format (a reader decodes the smoothed image); the smoothing is the same, to
 the bit, as GenericWriter.java's and NativeWriter's.
+
+Deep images: a 16-bit PNG whose values have more than 8 bits (such as
+arw_demosaic.py's camera colours, 14 bits) is coded at its own precision
+(deep_image.py): Color Resolution then drops up to depth - 1 bits, Smoothing
+is off (it's built for 8-bit values), and the preview shows the values as
+DeepImage.display_pixels makes them (camera colours with their white
+balance, colour matrix and sRGB curve). The file starts with DeepImage's
+prefix (deep_image.PREFIX_ID, the depth and the PNG's description: profile,
+gamma, text entries), then is the usual format; 8-bit images' files are
+unchanged. The same files as GenericWriter.java's, byte for byte.
 
 The Delta menu chooses the deltas:
   LS:  every interior pixel predicted by the least-squares fit from the rows
@@ -62,6 +72,8 @@ The coding (class GenericCoder) is separate from the window:
 
     coder = GenericCoder(viewer_support.read_image("photo.png"))
     coder.delta_type = DELTA_AVERAGE; coder.apply(); coder.save("photo.gen")
+
+    coder = GenericCoder.for_file("camera.png")   # 8-bit or deep, as the file is
 """
 
 import os
@@ -72,9 +84,11 @@ from concurrent.futures import ThreadPoolExecutor
 import numpy as np
 
 import delta_mapper as dm
+import resize_mapper as rm
 import huffman_writer as hw
 import neighbour_mapper as nm
 import context_tables as ct
+import deep_image
 import smooth_mapper as sm
 import viewer_support as vs
 from java_io import DataInput, DataOutput
@@ -234,8 +248,14 @@ class GenericCoder(SimpleCoder2):
     channels (and makes the preview), as SimpleCoder2's does; save() codes
     (this module's encode) and writes the file."""
 
-    def __init__(self, rgb, file_length=0):
+    def __init__(self, rgb, file_length=0, deep=None):
+        """rgb: an (ydim, xdim, 3) array, R, G, B: 8-bit values, or a deep
+        image's (deep: its deep_image.DeepImage, whose rgb this is)."""
         super().__init__(rgb, file_length)
+        self.deep = deep                    # a deep image's description (None for an 8-bit image)
+        self.depth = deep.depth if deep is not None else 8   # the bits of each value
+        if self.pixel_shift > self.depth - 1:
+            self.pixel_shift = self.depth - 1
         self.delta_type = DELTA_LS          # the Delta menu
         self.entropy_type = ENTROPY_MIXED   # the Entropy menu
         self.smooth_bilateral = [0] * 3     # Quantization > Smoothing: G, G-R and G-B's bilateral levels
@@ -243,22 +263,74 @@ class GenericCoder(SimpleCoder2):
         self._smoothed = None               # (the smoothed image, and the smoothing it was made with)
         self._smoothed_with = None
 
+    @classmethod
+    def for_file(cls, filename):
+        """A coder for an image file: a deep image (a 16-bit PNG with more
+        than 8 bits a value) at its precision, any other image as 8-bit
+        values. Raises IOError with a message for the user if it can't be
+        used."""
+        deep = None
+        if deep_image.is_deep_png(filename):
+            deep = deep_image.read(filename)
+            if deep.depth <= 8:
+                deep = None   # 16-bit, but only 8 bits used: an ordinary image
+        if deep is None:
+            return cls(vs.read_image(filename), os.path.getsize(filename))
+        if min(deep.width, deep.height) < vs.MIN_DIM or max(deep.width, deep.height) > vs.MAX_DIM:
+            raise IOError("%s is %d x %d; images must be %d to %d pixels on a side." % (filename, deep.width, deep.height, vs.MIN_DIM, vs.MAX_DIM))
+        coder = cls(deep.rgb, os.path.getsize(filename), deep)
+        deep.rgb = None   # (the coder has the values now)
+        return coder
+
     def coding_source(self):
         """The image to quantize: the original, or, with any of Smoothing's
         levels above 0, the original smoothed (smooth_mapper.smooth), kept
-        until the smoothing changes."""
+        until the smoothing changes. (A deep image is never smoothed:
+        smooth_mapper is built for 8-bit values.)"""
         with_ = (tuple(self.smooth_bilateral), tuple(self.smooth_anisotropic))
-        if max(with_[0]) == 0 and max(with_[1]) == 0:
+        if (max(with_[0]) == 0 and max(with_[1]) == 0) or self.deep is not None:
             return self.source
         if self._smoothed is None or self._smoothed_with != with_:
             self._smoothed = sm.smooth(self.source, self.image_xdim, self.image_ydim, self.smooth_bilateral, self.smooth_anisotropic)
             self._smoothed_with = with_
         return self._smoothed
 
+    def quantized_channels(self, size):
+        """As SimpleCoder2's, a deep image's values rounded at its depth."""
+        q = [None] * 3
+        src = self.coding_source()
+        top = (1 << self.depth) - 1
+
+        def one(i):
+            ch = src[i]
+            if self.pixel_quant != 0:
+                ch = rm.resize2(ch, self.image_xdim, size[0], size[1])
+            q[i] = np.asarray(dm.quantize_channel(ch, self.pixel_shift, top), dtype=np.int64)
+        vs.parallel(3, one)
+        return q
+
+    def preview(self, bgr):
+        """A deep image's preview: its rebuilt values as DeepImage.display_pixels shows them."""
+        if self.deep is None:
+            return super().preview(bgr)
+        return self.deep.display_pixels(bgr[0], bgr[1], bgr[2]).reshape(self.image_ydim, self.image_xdim, 3)
+
+    def original_preview(self):
+        """The original as the window first shows it: an (ydim, xdim, 3) uint8 array."""
+        return self.preview(self.source)
+
+    def raw_size(self):
+        """The image's size uncoded: a byte a value, or two for a deep image."""
+        return super().raw_size() * (2 if self.deep is not None else 1)
+
     def encode(self):
-        """(The file's bytes, the seconds the decode check took) (encode)."""
-        return encode(self.value_list, self.channel_min, self.delta_xdim, self.image_xdim, self.image_ydim, self.pixel_shift, self.pixel_quant,
-                      self.bands_used(), self.delta_type, self.entropy_type, self.decode_check)
+        """(The file's bytes, the seconds the decode check took) (encode),
+        a deep image's prefix first."""
+        data, check = encode(self.value_list, self.channel_min, self.delta_xdim, self.image_xdim, self.image_ydim, self.pixel_shift, self.pixel_quant,
+                             self.bands_used(), self.delta_type, self.entropy_type, self.decode_check)
+        if self.deep is not None:
+            data = self.deep.prefix() + data   # ahead of the usual format
+        return data, check
 
     def timing_key(self):
         """The coding's name, for print_run_times: each choice of deltas and
@@ -294,13 +366,13 @@ class GenericWriter:
         self.filename = filename
         self.output_file = output_file   # the file Save writes
         try:
-            rgb = vs.read_image(filename)
+            self.coder = c = GenericCoder.for_file(filename)
         except IOError as e:
             vs.show_error(None, str(e))
             return
-        self.coder = c = GenericCoder(rgb, os.path.getsize(filename))
         self.updating = False
-        print("Loaded %s, %d x %d (%s pixels)" % (filename, c.image_xdim, c.image_ydim, format(c.image_xdim * c.image_ydim, ",")))
+        print("Loaded %s, %d x %d (%s pixels)%s" % (filename, c.image_xdim, c.image_ydim, format(c.image_xdim * c.image_ydim, ","),
+                                                  ", %d bits" % c.depth if c.deep is not None else ""))
 
         self.view = view = vs.ImageWindow("Generic Writer  " + filename, c.image_xdim, c.image_ydim)
         bar = view.menuBar()
@@ -331,7 +403,7 @@ class GenericWriter:
 
         quant = bar.addMenu("Quantization")
         self.sliders = {}
-        for key, title, lo, hi in (("pixel_quant", "Pixel Resolution", 0, 10), ("pixel_shift", "Color Resolution", 0, 7)):
+        for key, title, lo, hi in (("pixel_quant", "Pixel Resolution", 0, 10), ("pixel_shift", "Color Resolution", 0, c.depth - 1)):
             act, self.sliders[key] = vs.make_slider_dialog(view, title, lo, hi, getattr(c, key), self._setter(key))
             quant.addAction(act)
         # Error Correction blends the preview back toward the original by
@@ -348,6 +420,11 @@ class GenericWriter:
                                                    lambda v, ch=ch: self._set_smoothing("smooth_anisotropic", ch, v)))
             smooth_menu.addAction(act)
             self.smooth_sliders += sliders
+        if c.deep is not None:
+            # smooth_mapper is built for 8-bit values.
+            smooth_menu.setEnabled(False)
+            smooth_menu.setToolTipsVisible(True)
+            smooth_menu.menuAction().setToolTip("Smoothing works on 8-bit images only")
         quant.addSeparator()
         act, self.sliders["correction"] = vs.make_slider_dialog(view, "Error Correction", 0, 10, c.correction, self._setter("correction"))
         quant.addAction(act)
@@ -374,7 +451,7 @@ class GenericWriter:
         act, self.bands_slider = vs.make_slider_dialog(view, "Number of Bands", 1, MAX_BANDS, c.bands, self._set_bands)
         bands_menu.addAction(act)
 
-        view.set_image(rgb)
+        view.set_image(c.original_preview())
         view.show_window()
         QTimer.singleShot(0, self.apply)
 

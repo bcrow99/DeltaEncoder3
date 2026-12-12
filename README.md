@@ -22,7 +22,7 @@ python3 simple_reader2.py foo
 python3 huffman_writer.py [image]    # Huffman format 'H' version 3 (the reader reads 1 too)
 python3 huffman_reader.py foo
 python3 generic_writer.py [image]    # Simple 2 'F' versions 2 and 3, Context tables 'T' version 2 (the reader reads 1 too), Huffman 'H' versions 3 and 4 (the reader reads 1 and 2 too), Neighbour Huffman 'N' version 3 (the reader reads 1 and 2 too)
-python3 generic_reader.py foo
+python3 generic_reader.py foo [out.png]   # with out.png, the decoded image written there too
 python3 block_writer.py [image]      # Block format 'B'
 python3 block_reader.py foo
 python3 packet_writer.py [image]     # Packet format 'P' version 1
@@ -113,6 +113,7 @@ after that it loads from the cache in `__pycache__`.
 | `probabilistic_mapper.py` | ProbabilisticMapper | steering an exact arithmetic-coding interval, combinadic and c-sequence coders |
 | `fraction_mapper.py` | FractionMapper | `BigFraction` (exact fractions plus the wheel's infinity and bottom), repeating decimal and binary digits |
 | `arw_reader.py` | ArwReader | the raw sensor values of a Sony ARW (A7 IV Lossless Comp L), its levels, crop, colour pattern and white balance, with no raw library |
+| `deep_image.py` | DeepImage | deep images: 16-bit PNGs with more than 8 bits a value (precision, profile, gamma, text entries), their preview, and the prefix generic_writer.py writes ahead of their files |
 | `arw_demosaic.py` | ArwDemosaic | Malvar-He-Cutler demosaicing of those into a 16-bit PNG: camera colours (with an ICC profile), white-balanced, or sRGB |
 | `comparison.py` | Comparison | rate-distortion comparison of the delta coder and JPEG |
 | `segment_steer_demo.py` | SegmentSteerDemo | races candidate targets for ProbabilisticMapper's steering, on separate processes |
@@ -140,6 +141,16 @@ python3 arw_demosaic.py file.ARW out.png --white-balance    # the same, white-ba
 python3 arw_demosaic.py file.ARW out.png --srgb             # standard sRGB
 python3 arw_reader.py file.ARW [out.raw]                    # what's in the file; the raw values
 ```
+
+generic_writer.py codes these PNGs at their own precision (14 bits for the
+A7 IV), as GenericWriter.java does: Color Resolution goes up to 13, Smoothing
+is off (it's built for 8-bit values), and the preview shows the camera colours
+with their white balance, colour matrix and sRGB curve. The file starts with
+deep_image.py's prefix (the depth and the PNG's description), then is the
+usual format; 8-bit images' files are unchanged. `generic_reader.py file
+out.png` writes the decoded image back as a 16-bit PNG with its profile and
+text entries; coded without quantizing, that's the original PNG, byte for
+byte. The files and PNGs are the Java versions', byte for byte.
 
 `test/raw_convert.py` makes test images from raw files with LibRaw or
 RawTherapee instead (any camera, and smoothing).

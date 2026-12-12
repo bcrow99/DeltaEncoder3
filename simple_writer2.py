@@ -220,9 +220,18 @@ class SimpleCoder2:
                 v = v + ((self.source[c] - v) * f).astype(np.int64)     # (int) truncates toward zero
             bgr[c] = v
         vs.parallel(3, restore)
-        rgb = np.stack([np.clip(v, 0, 255).reshape(self.image_ydim, self.image_xdim) for v in bgr], axis=2).astype(np.uint8)
+        rgb = self.preview(bgr)
         self.applied = True
         return rgb
+
+    def preview(self, bgr):
+        """The preview from the rebuilt channels: an (ydim, xdim, 3) uint8
+        array (generic_writer.py's GenericCoder makes a deep image's its own way)."""
+        return np.stack([np.clip(v, 0, 255).reshape(self.image_ydim, self.image_xdim) for v in bgr], axis=2).astype(np.uint8)
+
+    def raw_size(self):
+        """The image's size uncoded, a byte a value (for the compression rates)."""
+        return self.image_xdim * self.image_ydim * 3
 
     def encode(self):
         """(The file's bytes, the seconds the decode check took) (encode)."""
@@ -256,7 +265,7 @@ class SimpleCoder2:
         with open(filename, "wb") as f:
             f.write(data)
         n = self.bands_used()
-        raw = self.image_xdim * self.image_ydim * 3
+        raw = self.raw_size()
         w = self.delta_xdim
         rows = len(self.value_list[0]) // w
         if n > 1:

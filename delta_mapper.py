@@ -62,13 +62,14 @@ def get_quantized_size(xdim, ydim, pixel_quant):
     return xdim - int(factor * (xdim // 2 - 2)), ydim - int(factor * (ydim // 2 - 2))
 
 
-def quantize_channel(channel, pixel_shift):
+def quantize_channel(channel, pixel_shift, max_value=255):
     """Right shift by pixel_shift, rounding to nearest (clamped so the result
-    never reconstructs past 255). Returns a new array."""
+    never reconstructs past max_value: 255, or 2^depth - 1 for a deep image).
+    Returns a new array."""
     channel = np.asarray(channel, dtype=np.int64)
     if pixel_shift == 0:
         return channel.copy()
-    return np.minimum(channel + (1 << (pixel_shift - 1)), 255) >> pixel_shift
+    return np.minimum(channel + (1 << (pixel_shift - 1)), max_value) >> pixel_shift
 
 
 def shift(channel, amount):
