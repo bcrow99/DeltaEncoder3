@@ -34,6 +34,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 
+import exif as exif_module
 from numba_support import njit
 
 RED, GREEN, BLUE = 0, 1, 2
@@ -52,9 +53,16 @@ class ArwReader:
                       the camera's own crop (what JPEGs and converters show)
       white_balance   (red, green, blue) multipliers, green 1, or None
       model           the camera model (such as ILCE-7M4), or ""
+      orientation     how the image is turned (the Orientation tag, as in
+                      EXIF: 1 as stored, 6 a quarter clockwise to be
+                      upright, 3 half, 8 a quarter anticlockwise; 2, 4, 5
+                      and 7 mirrored); 1 if the file doesn't say
+      exif            how the shot was taken (exif.Exif: ISO, exposure
+                      time, f-number, focal length)
     """
 
-    def __init__(self, width, height, data, black_level, white_level, crop, pattern, white_balance, model):
+    def __init__(self, width, height, data, black_level, white_level, crop, pattern, white_balance, model,
+                 orientation=1, exif=None):
         self.width = width
         self.height = height
         self.data = data
@@ -64,6 +72,8 @@ class ArwReader:
         self.pattern = pattern   # pattern[(y & 1) * 2 + (x & 1)]: RED, GREEN or BLUE
         self.white_balance = white_balance
         self.model = model
+        self.orientation = orientation if 1 <= orientation <= 8 else 1
+        self.exif = exif if exif is not None else exif_module.NONE
 
     def color_at(self, x, y):
         """The colour of the filter over the well at (x, y): RED, GREEN or BLUE."""
@@ -139,8 +149,20 @@ def read(path):
 
     with ThreadPoolExecutor(os.cpu_count() or 1) as pool:
         list(pool.map(decode, range(len(tile_offsets))))
+    ifd0 = Ifd(tiff, first)
     return ArwReader(width, height, data, black_level, white_level, crop, pattern,
-                     white_balance(tiff), Ifd(tiff, first).text(272))
+                     white_balance(tiff), ifd0.text(272), ifd0.value(274, 1), read_exif(tiff, ifd0))
+
+
+def read_exif(tiff, ifd0):
+    """How the shot was taken: the EXIF directory's ISO, exposure time, f-number and focal lengths."""
+    at = ifd0.value(34665, 0)   # ExifIFD
+    if at <= 0 or at + 2 > len(tiff.file):
+        return exif_module.NONE
+    exif = Ifd(tiff, at)
+    f, focal = exif.rational(33437), exif.rational(37386)
+    return exif_module.Exif(exif.value(34855, 0), exif.rational(33434),
+                            f[0] / f[1] if f else 0.0, focal[0] / focal[1] if focal else 0.0, exif.value(41989, 0))
 
 
 # ------------------------------------------------------------ white balance
@@ -259,6 +281,25 @@ class Ifd:
                 break
             out.append(chr(c))
         return "".join(out).strip()
+
+    def rational(self, tag):
+        """A tag's first value as a fraction (RATIONAL or SRATIONAL),
+        (numerator, denominator), or None if it's absent, of another type,
+        or has a zero denominator."""
+        t = self.tiff
+        for i in range(self.count):
+            entry = self.offset + 2 + 12 * i
+            if t.ushort(entry) != tag:
+                continue
+            kind = t.ushort(entry + 2)
+            if kind not in (5, 10) or t.int(entry + 4) < 1:
+                return None
+            at = t.int(entry + 8) - self.base
+            if at < 0 or at + 8 > len(t.file):
+                return None
+            n, d = struct.unpack_from(t.order + ("II" if kind == 5 else "ii"), t.file, at)
+            return (n, d) if d != 0 else None
+        return None
 
     def value(self, tag, otherwise):
         """The first value of a tag, or a default if it's absent."""
@@ -440,6 +481,10 @@ def main():
              arw.crop_left, arw.crop_top, arw.crop_width, arw.crop_height, seconds))
     print("pattern: %s %s / %s %s" % tuple(COLOR_NAMES[arw.color_at(x, y)] for y in (0, 1) for x in (0, 1)))
     print("model: " + arw.model)
+    print("orientation: %d" % arw.orientation)
+    shot = {}
+    arw.exif.put_text(shot)
+    print("shot: %s" % shot)
     if arw.white_balance is not None:
         print("white balance: red %.4f, green 1, blue %.4f" % (arw.white_balance[0], arw.white_balance[2]))
     if len(sys.argv) > 2:

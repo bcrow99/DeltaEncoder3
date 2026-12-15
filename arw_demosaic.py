@@ -551,6 +551,9 @@ def convert(arw, path, output):
     text = {
         "Source": arw.model,
         "Software": "ArwDemosaic (DeltaEncoder)",
+    }
+    arw.exif.put_text(text)
+    text.update({
         "Description": "sRGB, 16-bit: camera white balance, colour matrix and sRGB curve applied" if srgb
         else "Camera RGB, linear, demosaiced; black level subtracted"
              + (", camera white balance applied" if balance else ", no white balance applied")
@@ -559,7 +562,7 @@ def convert(arw, path, output):
         "White balance applied": "yes" if srgb or balance else "no",
         "Raw black level": str(arw.black_level),
         "Raw white level": str(arw.white_level),
-    }
+    })
     if arw.white_balance is not None:
         text["Camera white balance"] = " ".join(java_f6(v) for v in arw.white_balance)
     coefficients = camera_from_xyz(arw.model)

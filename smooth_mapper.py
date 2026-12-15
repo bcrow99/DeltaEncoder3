@@ -47,6 +47,37 @@ CHANNEL_NAMES = ("G", "G-R", "G-B")   # the channels smoothed, each with its own
 FILTER_NAMES = ("Bilateral", "Anisotropic")   # the filters, in the order they're applied (the sliders' names)
 
 MAX_LEVEL = 10  # the strongest level (0: no smoothing)
+
+# Levels for deep images (the 16-bit path: camera colours at their own
+# precision, smoothed in the square-root domain), by camera and ISO, measured
+# on ISO ladders (SmoothMapper.LEVELS_BY_ISO): for each camera, its model, an
+# f-number to tell a phone's cameras apart (0 for any), and rows of (the
+# highest ISO the row is for, G's bilateral and anisotropic levels, then G -
+# R's and G - B's). The A7 IV's: its IsoLadder and IsoLadder3 ladders.
+LEVELS_BY_ISO = (
+    ("ILCE-7M4", 0.0, ((141, 0, 1, 1, 0),
+                       (283, 1, 1, 2, 0),
+                       (566, 1, 1, 2, 1),
+                       (1131, 1, 2, 2, 3),
+                       (2263, 2, 2, 2, 6),
+                       (4525, 2, 3, 2, 10),
+                       (None, 2, 4, 3, 10))),
+)
+
+
+def levels_for(model, f_number, iso):
+    """The levels for a deep image from a camera at an ISO (LEVELS_BY_ISO):
+    ([bilateral levels], [anisotropic levels]), each for G, G - R and G - B;
+    or None if there are none for that camera."""
+    if not model or iso <= 0:
+        return None
+    for name, f, rows in LEVELS_BY_ISO:
+        if name != model.strip() or (f != 0 and abs(f - f_number) > 0.05):
+            continue
+        for top, gb, ga, cb, ca in rows:
+            if top is None or iso <= top:
+                return [gb, cb, cb], [ga, ca, ca]
+    return None
 RADIUS = 2      # the bilateral window's radius (5 x 5)
 ONE = 4096      # the weights' scale
 SPAN = 510      # the largest difference between two values (G - R, G - B: -255 to 255)

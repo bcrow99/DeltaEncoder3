@@ -113,6 +113,7 @@ after that it loads from the cache in `__pycache__`.
 | `probabilistic_mapper.py` | ProbabilisticMapper | steering an exact arithmetic-coding interval, combinadic and c-sequence coders |
 | `fraction_mapper.py` | FractionMapper | `BigFraction` (exact fractions plus the wheel's infinity and bottom), repeating decimal and binary digits |
 | `arw_reader.py` | ArwReader | the raw sensor values of a Sony ARW (A7 IV Lossless Comp L), its levels, crop, colour pattern and white balance, with no raw library |
+| `exif.py` | Exif | how a shot was taken (ISO, exposure time, f-number, focal lengths), as arw_reader.py reads it and the PNGs' text entries carry it |
 | `deep_image.py` | DeepImage | deep images: 16-bit PNGs with more than 8 bits a value (precision, profile, gamma, text entries), their preview, and the prefix generic_writer.py writes ahead of their files |
 | `arw_demosaic.py` | ArwDemosaic | Malvar-He-Cutler demosaicing of those into a 16-bit PNG: camera colours (with an ICC profile), white-balanced, or sRGB |
 | `comparison.py` | Comparison | rate-distortion comparison of the delta coder and JPEG |
@@ -145,7 +146,10 @@ python3 arw_reader.py file.ARW [out.raw]                    # what's in the file
 generic_writer.py codes these PNGs at their own precision (14 bits for the
 A7 IV), as GenericWriter.java does: Color Resolution goes up to 13, Smoothing
 works in a square-root domain where the sensor's noise is about the same at
-every brightness (smooth_mapper.py), and the preview shows the camera colours
+every brightness (smooth_mapper.py; Smoothing > Levels for the Camera and ISO
+sets the levels measured for the camera at the shot's ISO, from the PNG's
+"Source" and "ISO" entries, which arw_demosaic.py writes with the exposure
+time, f-number and focal lengths; so far the A7 IV's), and the preview shows the camera colours
 with their white balance, colour matrix and sRGB curve. The file starts with
 deep_image.py's prefix (the depth and the PNG's description), then is the
 usual format; 8-bit images' files are unchanged. `generic_reader.py file

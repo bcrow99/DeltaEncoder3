@@ -90,6 +90,7 @@ import huffman_writer as hw
 import neighbour_mapper as nm
 import context_tables as ct
 import deep_image
+import exif
 import smooth_mapper as sm
 import viewer_support as vs
 from java_io import DataInput, DataOutput
@@ -421,6 +422,21 @@ class GenericWriter:
                                                    lambda v, ch=ch: self._set_smoothing("smooth_anisotropic", ch, v)))
             smooth_menu.addAction(act)
             self.smooth_sliders += sliders
+        # The levels measured for the camera at the shot's ISO (smooth_mapper.levels_for),
+        # for a deep image whose PNG says which camera and ISO (arw_demosaic.py's).
+        smooth_menu.addSeparator()
+        text = c.deep.text if c.deep is not None else {}
+        levels = sm.levels_for(text.get("Source"), exif.f_number_of(text), exif.iso_of(text)) if c.deep is not None else None
+        iso_act = QAction("Levels for %s at ISO %d" % (text.get("Source"), exif.iso_of(text)) if levels
+                          else "Levels for the Camera and ISO", view)
+        if levels is None:
+            iso_act.setEnabled(False)
+            iso_act.setToolTip("For 16-bit camera PNGs (arw_demosaic.py's)" if c.deep is None
+                               else "No levels measured for this camera (or the PNG doesn't give its ISO)")
+            smooth_menu.setToolTipsVisible(True)
+        else:
+            iso_act.triggered.connect(lambda _=False: self._set_levels(levels))
+        smooth_menu.addAction(iso_act)
         quant.addSeparator()
         act, self.sliders["correction"] = vs.make_slider_dialog(view, "Error Correction", 0, 10, c.correction, self._setter("correction"))
         quant.addAction(act)
@@ -465,6 +481,18 @@ class GenericWriter:
         getattr(self.coder, key)[ch] = v
         if not self.updating:
             self.apply()
+
+    def _set_levels(self, levels):
+        """Smoothing's levels all at once (a camera's for an ISO): the sliders set, one apply."""
+        c = self.coder
+        self.updating = True
+        for ch in range(3):
+            c.smooth_bilateral[ch], c.smooth_anisotropic[ch] = levels[0][ch], levels[1][ch]
+            self.smooth_sliders[2 * ch].setValue(levels[0][ch])
+            self.smooth_sliders[2 * ch + 1].setValue(levels[1][ch])
+        self.updating = False
+        print("Smoothing: %s bilateral, %s anisotropic" % (list(levels[0]), list(levels[1])))
+        self.apply()
 
     def _set_bands(self, v):
         self.coder.bands = v
