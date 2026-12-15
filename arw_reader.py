@@ -10,19 +10,29 @@ well sits under one colour filter of the Bayer mosaic; color_at() says
 which. The camera's white balance for the shot comes with them.
 arw_demosaic.py turns them into red, green and blue images.
 
-Handles the ARW the A7 IV writes with RAW File Type "Lossless Comp (L)":
-the mosaic in 512 x 512 tiles, each tile a lossless JPEG (ITU T.81,
-process 14) whose four components are the four positions of each 2 x 2
-block of wells. Other ARW types (uncompressed, the older lossy compressed
-format, and the M and S sizes, which are not mosaics) are refused.
+Handles the three RAW File Types the A7 IV writes at full size:
+  - "Lossless Comp (L)" (compression 7): the mosaic in 512 x 512 tiles,
+    each tile a lossless JPEG (ITU T.81, process 14) whose four components
+    are the four positions of each 2 x 2 block of wells.
+  - "Uncompressed" (compression 32767, two bytes a well): the mosaic in one
+    strip, a 16-bit number for each well.
+  - "Compressed" (compression 32767, one byte a well): Sony's lossy format,
+    also on older cameras. Each 16 bytes hold 16 wells of one colour from 32
+    columns of a row: the largest and smallest value (11 bits each), where
+    they are (4 bits each), and the other 14 as 7-bit steps up from the
+    smallest, shifted left 0 to 4 bits depending on the spread. The 11-bit
+    values go through the tone curve in tag 0x7010 to 14 bits, as LibRaw
+    does; they can go a little above the white level, which the demosaic
+    clips.
+Lossless Comp (M) and (S) are refused: they are not mosaics.
 
     python3 arw_reader.py file.ARW [out.raw]
 
 prints what was read; with out.raw, also writes the values as little-endian
 16-bit words, row by row (the same file as the Java version writes).
 
-The tiles are decoded by Numba-compiled code in threads, one tile at a time
-each; without Numba it works the same, very slowly.
+The tiles (and Compressed RAW rows) are decoded by Numba-compiled code in
+threads; without Numba it works the same, very slowly.
 """
 
 import os
@@ -101,8 +111,9 @@ def read(path):
     if raw is None:
         raise IOError(path + ": no raw mosaic found")
     compression = raw.value(259, 0)
-    if compression != 7:
-        raise IOError(path + ": compression %d not handled (only Lossless Comp L, 7)" % compression)
+    if compression != 7 and compression != SONY_RAW:
+        raise IOError(path + ": compression %d not handled (only Lossless Comp L, 7, and Sony's own, 32767)"
+                      % compression)
     if raw.value(258, 0) not in (14, 12):
         raise IOError(path + ": %d bits per sample not handled" % raw.value(258, 0))
 
@@ -128,6 +139,23 @@ def read(path):
         raise IOError(path + ": not a 2 x 2 colour mosaic")
     pattern = tuple((RED, GREEN, BLUE)[cfa[i]] for i in range(4))
 
+    data = np.zeros((height, width), dtype=np.uint16)
+    if compression == SONY_RAW:
+        read_strip(raw, file, order, data, stored_width, path)
+    else:
+        read_tiles(raw, file, data, stored_width, path)
+    ifd0 = Ifd(tiff, first)
+    return ArwReader(width, height, data, black_level, white_level, crop, pattern,
+                     white_balance(tiff), ifd0.text(272), ifd0.value(274, 1), read_exif(tiff, ifd0))
+
+
+# The compression value Sony uses for both uncompressed and lossy "Compressed" ARWs.
+SONY_RAW = 32767
+
+
+def read_tiles(raw, file, data, stored_width, path):
+    """Reads a Lossless Comp (L) mosaic: lossless JPEG tiles, decoded in threads."""
+    height, width = data.shape
     tile_width = raw.value(322, 0)
     tile_height = raw.value(323, 0)
     tile_offsets = raw.values(324)
@@ -136,7 +164,6 @@ def read(path):
         raise IOError(path + ": the mosaic is not in tiles")
     tiles_across = (stored_width + tile_width - 1) // tile_width
 
-    data = np.zeros((height, width), dtype=np.uint16)
     file_array = np.frombuffer(file, dtype=np.uint8)
 
     def decode(t):
@@ -149,9 +176,95 @@ def read(path):
 
     with ThreadPoolExecutor(os.cpu_count() or 1) as pool:
         list(pool.map(decode, range(len(tile_offsets))))
-    ifd0 = Ifd(tiff, first)
-    return ArwReader(width, height, data, black_level, white_level, crop, pattern,
-                     white_balance(tiff), ifd0.text(272), ifd0.value(274, 1), read_exif(tiff, ifd0))
+
+
+def read_strip(raw, file, order, data, stored_width, path):
+    """
+    Reads a mosaic stored in one strip with compression 32767: uncompressed
+    if the strip has two bytes a well, Sony's lossy Compressed RAW if it has one.
+    """
+    height, width = data.shape
+    offsets = raw.values(273)   # StripOffsets
+    counts = raw.values(279)    # StripByteCounts
+    if offsets is None or counts is None or len(offsets) != 1 or len(counts) != 1:
+        raise IOError(path + ": the mosaic is not in one strip")
+    start = offsets[0] & 0xffffffff
+    count = counts[0] & 0xffffffff
+    if start + count > len(file):
+        raise IOError(path + ": the mosaic is cut short")
+    wells = stored_width * height
+    file_array = np.frombuffer(file, dtype=np.uint8)
+    if count >= 2 * wells:
+        rows = np.frombuffer(file, dtype=order + "u2", count=wells, offset=start).reshape(height, stored_width)
+        data[:] = rows[:, :width]
+    elif count >= wells:
+        curve = tone_curve(raw.values(0x7010))   # SonyToneCurve
+        threads = os.cpu_count() or 1
+        bands = [(y, min(y + 64, height)) for y in range(0, height, 64)]
+        with ThreadPoolExecutor(threads) as pool:
+            list(pool.map(lambda band: decode_compressed_rows(file_array, start, stored_width, curve, data,
+                                                              band[0], band[1]), bands))
+    else:
+        raise IOError(path + ": the strip is too short for a %d x %d mosaic" % (stored_width, height))
+
+
+def tone_curve(knees):
+    """
+    The tone curve of a Compressed RAW, from 11-bit stored values (doubled,
+    so indexes 0 to 4094) to 14-bit ones: slope 1 up to the first of the four
+    knees, then 2, 4, 8 and 16. The knees are tag 0x7010's values / 4.
+    """
+    ends = [0, 0, 0, 0, 0, 4095]
+    if knees is not None:
+        for c in range(min(4, len(knees))):
+            ends[c + 1] = knees[c] >> 2 & 0xfff
+    curve = list(range(4096))
+    for slope in range(5):
+        for j in range(ends[slope] + 1, ends[slope + 1] + 1):
+            curve[j] = min(curve[j - 1] + (1 << slope), 32767)
+    return np.array(curve, dtype=np.int32)
+
+
+@njit
+def decode_compressed_rows(file_array, start, row_length, curve, data, first, last):
+    """
+    Decodes rows first to last - 1 of a Compressed RAW. Each 16-byte block
+    holds 16 wells of one colour, every other column over 32 columns; the
+    blocks alternate between the even and the odd columns of the same 32.
+    """
+    width = data.shape[1]
+    size = file_array.shape[0]
+    pixels = np.zeros(16, dtype=np.int32)
+    for y in range(first, last):
+        at = start + y * row_length
+        column = 0
+        while column < row_length - 30:
+            header = (np.int64(file_array[at]) | np.int64(file_array[at + 1]) << 8
+                      | np.int64(file_array[at + 2]) << 16 | np.int64(file_array[at + 3]) << 24)
+            top = header & 0x7ff
+            bottom = header >> 11 & 0x7ff
+            top_at = header >> 22 & 0xf
+            bottom_at = header >> 26 & 0xf
+            shift = 0
+            while shift < 4 and (0x80 << shift) <= top - bottom:
+                shift += 1
+            bit = 30
+            for i in range(16):
+                if i == top_at:
+                    pixels[i] = top
+                elif i == bottom_at:
+                    pixels[i] = bottom
+                else:
+                    nxt = at + (bit >> 3) + 1   # the last step's second byte can be past the end of the file
+                    pair = np.int64(file_array[nxt - 1]) | (np.int64(file_array[nxt]) << 8 if nxt < size else 0)
+                    pixels[i] = min(((pair >> (bit & 7) & 0x7f) << shift) + bottom, 0x7ff)
+                    bit += 7
+            for i in range(16):
+                if column < width:
+                    data[y, column] = curve[pixels[i] << 1]
+                column += 2
+            column -= 1 if column & 1 else 31
+            at += 16
 
 
 def read_exif(tiff, ifd0):

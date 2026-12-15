@@ -112,7 +112,7 @@ after that it loads from the cache in `__pycache__`.
 | `image_mapper.py` | ImageMapper | the pixel-pyramid operators, dilation, area resampling, registration |
 | `probabilistic_mapper.py` | ProbabilisticMapper | steering an exact arithmetic-coding interval, combinadic and c-sequence coders |
 | `fraction_mapper.py` | FractionMapper | `BigFraction` (exact fractions plus the wheel's infinity and bottom), repeating decimal and binary digits |
-| `arw_reader.py` | ArwReader | the raw sensor values of a Sony ARW (A7 IV Lossless Comp L), its levels, crop, colour pattern and white balance, with no raw library |
+| `arw_reader.py` | ArwReader | the raw sensor values of a Sony ARW (A7 IV Lossless Comp L, Uncompressed or Compressed), its levels, crop, colour pattern and white balance, with no raw library |
 | `exif.py` | Exif | how a shot was taken (ISO, exposure time, f-number, focal lengths), as arw_reader.py reads it and the PNGs' text entries carry it |
 | `deep_image.py` | DeepImage | deep images: 16-bit PNGs with more than 8 bits a value (precision, profile, gamma, text entries), their preview, and the prefix generic_writer.py writes ahead of their files |
 | `arw_demosaic.py` | ArwDemosaic | Malvar-He-Cutler demosaicing of those into a 16-bit PNG: camera colours (with an ICC profile), white-balanced, or sRGB |
