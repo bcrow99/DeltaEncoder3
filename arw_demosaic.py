@@ -266,12 +266,20 @@ def srgb_from_camera(model):
     coefficients = CAMERA_FROM_XYZ.get(model)
     if coefficients is None:
         return None
+    return srgb_from_camera_matrix([c / 10000.0 for c in coefficients])
+
+
+def srgb_from_camera_matrix(camera_from_xyz_matrix):
+    """
+    The same, from a camera colour matrix itself (XYZ, D65, to the camera's
+    colours, row by row, 9 numbers; such as a DNG's ColorMatrix).
+    """
     camera_from_srgb = [[0.0] * 3 for _ in range(3)]
     for i in range(3):
         row_sum = 0.0
         for j in range(3):
             for k in range(3):
-                camera_from_srgb[i][j] += coefficients[3 * i + k] / 10000.0 * XYZ_FROM_SRGB[k][j]
+                camera_from_srgb[i][j] += camera_from_xyz_matrix[3 * i + k] * XYZ_FROM_SRGB[k][j]
             row_sum += camera_from_srgb[i][j]
         for j in range(3):
             camera_from_srgb[i][j] /= row_sum
@@ -530,13 +538,14 @@ OUTPUT_NAMES = ("Camera colours, linear (nothing applied)", "Camera colours, lin
                 "sRGB (white balance, colour matrix, sRGB curve)")
 
 
-def convert(arw, path, output):
+def convert(arw, path, output, upright=False):
     """
     Demosaics an ARW (already read) into a 16-bit PNG, with an ICC profile
     and text entries saying what its values are. output is CAMERA,
-    WHITE_BALANCED or SRGB. Returns what was written, in words; raises
-    IOError if the file lacks what the output needs (a colour matrix for
-    SRGB, a white balance for SRGB and WHITE_BALANCED).
+    WHITE_BALANCED or SRGB; upright True turns the image as the camera says
+    it was held (the file's Orientation tag). Returns what was written, in
+    words; raises IOError if the file lacks what the output needs (a colour
+    matrix for SRGB, a white balance for SRGB and WHITE_BALANCED).
     """
     srgb, balance = output == SRGB, output == WHITE_BALANCED
     matrix = srgb_from_camera(arw.model)
@@ -573,10 +582,53 @@ def convert(arw, path, output):
     if not srgb and matrix is not None:
         profile = icc_profile(matrix, None if balance else arw.white_balance, top * scale,
                               arw.model + " camera RGB, linear" + (", white-balanced" if balance else ""))
-    write_png(path, rgb, arw.crop_width, arw.crop_height, scale, srgb, profile, text)
-    return "%s: %d x %d, %s" % (path, arw.crop_width, arw.crop_height,
+    width, height = arw.crop_width, arw.crop_height
+    if upright and arw.orientation != 1:
+        rgb = orient(rgb, arw.orientation)
+        text["Orientation"] = "turned upright (the file's Orientation %d)" % arw.orientation
+        if turns_sideways(arw.orientation):
+            width, height = height, width
+    write_png(path, rgb, width, height, scale, srgb, profile, text)
+    return "%s: %d x %d, %s" % (path, width, height,
                                 "sRGB" if srgb else "camera colours, linear, white-balanced" if balance
                                 else "camera colours, linear")
+
+
+def turns_sideways(orientation):
+    """Whether an orientation (EXIF's, 1 to 8) swaps width and height: 5 to 8."""
+    return 5 <= orientation <= 8
+
+
+def orient(rgb, orientation):
+    """
+    Turns an image as an Orientation tag (EXIF's) says, so it's upright: 2
+    mirrored left to right, 3 turned half, 4 mirrored top to bottom, 5
+    transposed, 6 turned a quarter clockwise, 7 transposed the other way, 8
+    turned a quarter anticlockwise; 1 (or anything else) as it is. rgb is
+    (red, green, blue), each height x width; returns new arrays (width x
+    height for 5 to 8), or rgb itself for 1.
+    """
+    if orientation < 2 or orientation > 8:
+        return rgb
+
+    def turn(p):
+        if orientation == 2:
+            p = p[:, ::-1]
+        elif orientation == 3:
+            p = p[::-1, ::-1]
+        elif orientation == 4:
+            p = p[::-1, :]
+        elif orientation == 5:
+            p = p.T
+        elif orientation == 6:
+            p = p.T[:, ::-1]      # upright (x, y) is stored (y, height - 1 - x)
+        elif orientation == 7:
+            p = p.T[::-1, ::-1]   # stored (width - 1 - y, height - 1 - x)
+        else:
+            p = p.T[::-1, :]      # 8: stored (width - 1 - y, x)
+        return np.ascontiguousarray(p)
+
+    return tuple(turn(p) for p in rgb)
 
 
 def main():
