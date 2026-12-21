@@ -86,7 +86,14 @@ class DngReader:
       gain_maps         how many GainMap opcodes were applied
       storage           how the values were stored, in words
       orientation       how the image is turned (EXIF's 1 to 8), 1 if unsaid
-      exif              how the shot was taken (exif.Exif)
+      exif              how the shot was taken (exif.Exif); for a phone camera
+                        in LENSES, the focal lengths put right (MotionCam
+                        writes the 35 mm figure as the focal length, and no
+                        35 mm figure; here they are the lens's own and in 35
+                        mm terms, as the phone's own camera app writes them)
+      focal_length_written
+                        the focal length the file gives, when it was the 35
+                        mm figure and exif has the lens's own (0 otherwise)
     """
 
     def __init__(self):
@@ -108,6 +115,7 @@ class DngReader:
         self.storage = ""
         self.orientation = 1
         self.exif = exif_module.NONE
+        self.focal_length_written = 0.0
         self.pattern = None   # pattern[(y & 1) * 2 + (x & 1)]: RED, GREEN or BLUE (a mosaic's)
 
     def is_mosaic(self):
@@ -144,7 +152,7 @@ def read(path):
     b.make = ifd0.text(271)
     orientation = int(ifd0.value(274, 1))
     b.orientation = orientation if 1 <= orientation <= 8 else 1
-    b.exif = read_exif(tiff, ifd0)
+    b.exif, b.focal_length_written = read_exif(tiff, ifd0, b.model)
     photometric = int(raw.value(262, 0))
     mosaic = photometric == 32803
     samples = int(raw.value(277, 1))
@@ -291,8 +299,25 @@ def java_double(v):
     return repr(float(v)) if v != int(v) or abs(v) >= 1e7 else "%.1f" % v
 
 
-def read_exif(tiff, ifd0):
-    """How the shot was taken: the EXIF tags, from IFD0 or else the EXIF directory (phones write either)."""
+# Phone cameras' focal lengths, as the phones' own camera apps write them:
+# the model (or the start of its model numbers), the f-number, the focal
+# length (mm), and in 35 mm film terms (mm). On these phones each camera has
+# an f-number of its own.
+LENSES = [
+    # Galaxy S24 Ultra: ultra-wide, main, 3x and 5x telephoto
+    ("SM-S928", 2.2, 2.2, 13), ("SM-S928", 1.7, 6.3, 23), ("SM-S928", 2.4, 7.9, 69), ("SM-S928", 3.4, 18.6, 115),
+    ("Galaxy S24 Ultra", 2.2, 2.2, 13), ("Galaxy S24 Ultra", 1.7, 6.3, 23), ("Galaxy S24 Ultra", 2.4, 7.9, 69),
+    ("Galaxy S24 Ultra", 3.4, 18.6, 115),
+]
+
+
+def read_exif(tiff, ifd0, model):
+    """
+    How the shot was taken: the EXIF tags, from IFD0 or else the EXIF
+    directory (phones write either), with a phone camera's focal lengths put
+    right (LENSES). Returns (exif.Exif, the focal length written when it was
+    the 35 mm figure, else 0).
+    """
     at = int(ifd0.value(34665, 0))
     exif = Ifd(tiff, at) if 0 < at and at + 2 <= len(tiff.file) else None
     iso = ifd0.value(34855, exif.value(34855, 0) if exif is not None else 0)
@@ -302,7 +327,20 @@ def read_exif(tiff, ifd0):
     f = ifd0.value(33437, exif.value(33437, 0) if exif is not None else 0)
     focal = ifd0.value(37386, exif.value(37386, 0) if exif is not None else 0)
     focal35 = ifd0.value(41989, exif.value(41989, 0) if exif is not None else 0)
-    return exif_module.Exif(int(iso), exposure, float(f), float(focal), int(focal35))
+    written = 0.0
+    if focal35 <= 0 and focal > 0:
+        for name, lens_f, lens_focal, lens_35 in LENSES:
+            if not model.startswith(name) or abs(f - lens_f) > 0.05:
+                continue
+            if abs(focal - lens_35) <= 0.05 * lens_35:
+                # The 35 mm figure, written as the focal length.
+                written = focal
+                focal = lens_focal
+                focal35 = lens_35
+            elif abs(focal - lens_focal) <= 0.05 * lens_focal:
+                focal35 = lens_35
+            break
+    return exif_module.Exif(int(iso), exposure, float(f), float(focal), int(focal35)), written
 
 
 def to_matrix(v):

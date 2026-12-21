@@ -53,7 +53,10 @@ MAX_LEVEL = 10  # the strongest level (0: no smoothing)
 # on ISO ladders (SmoothMapper.LEVELS_BY_ISO): for each camera, its model, an
 # f-number to tell a phone's cameras apart (0 for any), and rows of (the
 # highest ISO the row is for, G's bilateral and anisotropic levels, then G -
-# R's and G - B's). The A7 IV's: its IsoLadder and IsoLadder3 ladders.
+# R's and G - B's). The A7 IV's: its IsoLadder and IsoLadder3 ladders. The
+# Galaxy S24 Ultra's main camera (f/1.7) in MotionCam's DNGs (SM-S928U): its
+# IsoLadder4 ladder (three frames an ISO, under fluorescent light); its 5x
+# telephoto (f/3.4), from its IsoLadder5 ladder.
 LEVELS_BY_ISO = (
     ("ILCE-7M4", 0.0, ((141, 0, 1, 1, 0),
                        (283, 1, 1, 2, 0),
@@ -62,6 +65,20 @@ LEVELS_BY_ISO = (
                        (2263, 2, 2, 2, 6),
                        (4525, 2, 3, 2, 10),
                        (None, 2, 4, 3, 10))),
+    ("SM-S928U", 1.7, ((70, 1, 1, 2, 6),
+                       (141, 1, 2, 2, 8),
+                       (281, 1, 2, 3, 9),
+                       (562, 2, 2, 3, 10),
+                       (1125, 4, 2, 4, 10),
+                       (2251, 4, 4, 4, 10),
+                       (None, 4, 5, 4, 10))),
+    ("SM-S928U", 3.4, ((70, 1, 1, 2, 5),
+                       (141, 1, 2, 2, 10),
+                       (281, 2, 2, 4, 10),
+                       (562, 2, 4, 4, 10),
+                       (1127, 4, 4, 6, 10),
+                       (2253, 4, 7, 6, 10),
+                       (None, 4, 10, 6, 10))),
 )
 
 

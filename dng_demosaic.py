@@ -34,6 +34,7 @@ import numpy as np
 
 import arw_demosaic as ad
 import dng_reader
+import exif as exif_module
 from arw_demosaic import CAMERA, WHITE_BALANCED, SRGB, java_f6, jround
 from numba_support import njit
 
@@ -120,6 +121,9 @@ def convert(dng, path, output, upright=False):
     text["DNG levels"] = ("black %s, white %d; camera value = (DNG value - black)%s x %d"
                           % (black, dng.file_white_level, " x gain" if dng.gain_maps > 0 else "", 1 << dng.shift))
     text["DNG storage"] = dng.storage + (", colour mosaic" if dng.is_mosaic() else ", linear raw")
+    if dng.focal_length_written > 0:
+        text["DNG focal length"] = (exif_module.decimal(dng.focal_length_written) + " mm as written: the 35 mm film figure"
+                                    " (the focal lengths here are the lens's own and in 35 mm terms)")
     if dng.white_balance is not None:
         text["Camera white balance"] = " ".join(java_f6(v) for v in dng.white_balance)
     if matrix is not None:

@@ -166,7 +166,8 @@ works in a square-root domain where the sensor's noise is about the same at
 every brightness (smooth_mapper.py; Smoothing > Levels for the Camera and ISO
 sets the levels measured for the camera at the shot's ISO, from the PNG's
 "Source" and "ISO" entries, which arw_demosaic.py writes with the exposure
-time, f-number and focal lengths; so far the A7 IV's), and the preview shows the camera colours
+time, f-number and focal lengths; so far the A7 IV's and the Galaxy S24
+Ultra's main camera and 5x telephoto in MotionCam's DNGs), and the preview shows the camera colours
 with their white balance, colour matrix and sRGB curve. The file starts with
 deep_image.py's prefix (the depth and the PNG's description), then is the
 usual format; 8-bit images' files are unchanged. `generic_reader.py file
