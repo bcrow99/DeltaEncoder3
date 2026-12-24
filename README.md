@@ -115,7 +115,7 @@ after that it loads from the cache in `__pycache__`.
 | `arw_reader.py` | ArwReader | the raw sensor values of a Sony ARW (A7 IV Lossless Comp L, Uncompressed or Compressed), its levels, crop, colour pattern and white balance, with no raw library |
 | `exif.py` | Exif | how a shot was taken (ISO, exposure time, f-number, focal lengths), as arw_reader.py reads it and the PNGs' text entries carry it |
 | `deep_image.py` | DeepImage | deep images: 16-bit PNGs with more than 8 bits a value (precision, profile, gamma, text entries), their preview, and the prefix generic_writer.py writes ahead of their files |
-| `arw_demosaic.py` | ArwDemosaic | Malvar-He-Cutler demosaicing of those into a 16-bit PNG: camera colours (with an ICC profile), white-balanced, or sRGB; turned upright if asked |
+| `arw_demosaic.py` | ArwDemosaic | Malvar-He-Cutler demosaicing of those into a 16-bit PNG: camera colours (with an ICC profile), white-balanced, or sRGB; turned upright if asked; the colour matrices of Sony's cameras, from LibRaw's table |
 | `dng_reader.py` | DngReader | the raw values of a DNG (a colour mosaic, or linear raw; uncompressed or lossless JPEG), in standard form (black level off, lens shading gain maps applied), with the file's own white balance and colour matrix |
 | `dng_demosaic.py` | DngDemosaic | a DNG into the same 16-bit PNGs as arw_demosaic.py |
 | `demosaicer.py` | Demosaicer | ARW and DNG files, or folders of them, into 16-bit PNGs, in windows or from the command line |
@@ -144,12 +144,13 @@ as Java, a few seconds for a 33 MP frame.
 ```
 python3 demosaicer.py                                       # in windows: open a raw file, or convert a folder
 python3 demosaicer.py file.ARW                              # in windows, that file
-python3 demosaicer.py in out [--white-balance | --srgb] [--as-stored]
+python3 demosaicer.py in out [--white-balance | --srgb | --srgb8] [--as-stored]
                                                             # a raw file or a folder of them; out a PNG or a folder
 python3 arw_demosaic.py file.ARW out.png                    # the camera's linear colours, with an ICC profile
 python3 arw_demosaic.py file.ARW out.png --white-balance    # the same, white-balanced
 python3 arw_demosaic.py file.ARW out.png --srgb             # standard sRGB
-python3 dng_demosaic.py file.dng out.png [--white-balance | --srgb]
+python3 arw_demosaic.py file.ARW out.png --srgb8            # the same in 8 bits, as a JPEG holds
+python3 dng_demosaic.py file.dng out.png [--white-balance | --srgb | --srgb8]
 python3 arw_reader.py file.ARW [out.raw]                    # what's in the file; the raw values
 python3 dng_reader.py file.dng                              # what's in the file
 ```

@@ -30,7 +30,7 @@ sRGB: the camera's colour matrix and the sRGB curve, as 16-bit values (0 to
 the shadows (one raw step there is about 50 output steps) and compresses the
 highlights (about 2).
 
-    python3 arw_demosaic.py file.ARW out.png [--white-balance | --srgb]
+    python3 arw_demosaic.py file.ARW out.png [--white-balance | --srgb | --srgb8]
 
 By default the camera's own linear colours, with only the black level taken
 off (values times 4), plus an ICC profile and text entries saying how to
@@ -241,10 +241,107 @@ def demosaic_rows(mosaic, kernels, crop_left, crop_top, top, converting, matrix,
 # --------------------------------------------------------------------- colour
 
 # Camera colour matrices by model: XYZ (D65) to the camera's colours, times
-# 10000, as Adobe's DNG Converter has them (and LibRaw uses).
-CAMERA_FROM_XYZ = {
-    "ILCE-7M4": (7460, -2365, -588, -5687, 13442, 2474, -624, 1156, 6584),
-}
+# 10000, as Adobe's DNG Converter has them; Sony's cameras, from LibRaw's
+# table (src/tables/colordata.cpp), in its order. As in LibRaw, a model takes
+# the first entry its name starts with, so "DSC-RX100M" covers the RX100 II
+# to V, and the RX100 VI's own entry comes before it. (The DSC-F828, with four
+# colours, is left out.)
+CAMERA_FROM_XYZ = (
+    ("DSC-R1", (8512, -2641, -694, -8042, 15670, 2526, -1821, 2117, 7414)),
+    ("DSC-V3", (7511, -2571, -692, -7894, 15088, 3060, -948, 1111, 8128)),
+    ("DSC-HX9", (13076, -5686, -1481, -4027, 12851, 1251, -167, 725, 4937)),
+    ("ZV-1", (8280, -2987, -703, -3531, 11645, 2133, -550, 1542, 5312)),
+    ("ZV-E10M2", (6972, -2408, -600, -4330, 12101, 2515, -388, 1277, 5847)),
+    ("ZV-E10", (6355, -2067, -490, -3653, 11542, 2400, -406, 1258, 5506)),
+    ("ZV-E1", (6912, -2127, -469, -4470, 12175, 2587, -398, 1478, 6492)),
+    ("DSC-RX100M7", (10315, -4390, -937, -4859, 12734, 2365, -734, 1537, 5997)),
+    ("DSC-RX100M6", (7325, -2321, -596, -3494, 11674, 2055, -668, 1562, 5031)),
+    ("DSC-RX100M5A", (11176, -4700, -965, -4004, 12184, 2032, -763, 1726, 5876)),
+    ("DSC-RX100M", (6596, -2079, -562, -4782, 13016, 1933, -970, 1581, 5181)),
+    ("DSC-RX100", (8651, -2754, -1057, -3464, 12207, 1373, -568, 1398, 4434)),
+    ("DSC-RX10M4", (7699, -2566, -629, -2967, 11270, 1928, -378, 1286, 4807)),
+    ("DSC-RX10", (6679, -1825, -745, -5047, 13256, 1953, -1580, 2422, 5183)),
+    ("DSC-RX1RM3", (9034, -3490, -777, -4004, 11841, 2448, -484, 1352, 5552)),
+    ("DSC-RX1RM2", (6629, -1900, -483, -4618, 12349, 2550, -622, 1381, 6514)),
+    ("DSC-RX1R", (6344, -1612, -462, -4863, 12477, 2681, -865, 1786, 6899)),
+    ("DSC-RX1", (6344, -1612, -462, -4863, 12477, 2681, -865, 1786, 6899)),
+    ("DSC-RX0", (9396, -3507, -843, -2497, 11111, 1572, -343, 1355, 5089)),
+    ("DSLR-A290", (6038, -1484, -579, -9145, 16746, 2512, -875, 746, 7218)),
+    ("DSLR-A2", (9847, -3091, -928, -8485, 16345, 2225, -715, 595, 7103)),
+    ("DSLR-A300", (9847, -3091, -928, -8485, 16345, 2225, -715, 595, 7103)),
+    ("DSLR-A330", (9847, -3091, -929, -8485, 16346, 2225, -714, 595, 7103)),
+    ("DSLR-A3", (6038, -1484, -579, -9145, 16746, 2512, -875, 746, 7218)),
+    ("DSLR-A450", (4950, -580, -103, -5228, 12542, 3029, -709, 1435, 7371)),
+    ("DSLR-A580", (5932, -1492, -411, -4813, 12285, 2856, -741, 1524, 6739)),
+    ("DSLR-A500", (6046, -1127, -278, -5574, 13076, 2786, -691, 1419, 7625)),
+    ("DSLR-A5", (4950, -580, -103, -5228, 12542, 3029, -709, 1435, 7371)),
+    ("DSLR-A700", (5775, -805, -359, -8574, 16295, 2391, -1943, 2341, 7249)),
+    ("DSLR-A850", (5413, -1162, -365, -5665, 13098, 2866, -608, 1179, 8440)),
+    ("DSLR-A900", (5209, -1072, -397, -8845, 16120, 2919, -1618, 1803, 8654)),
+    ("DSLR-A", (5209, -1072, -397, -8845, 16120, 2919, -1618, 1803, 8654)),
+    ("ILCA-68", (6435, -1903, -536, -4722, 12449, 2550, -663, 1363, 6517)),
+    ("ILCA-77M2", (5991, -1732, -443, -4100, 11989, 2381, -704, 1467, 5992)),
+    ("ILCA-99M2", (6660, -1918, -471, -4613, 12398, 2485, -649, 1433, 6447)),
+    ("ILCE-1M2", (10058, -4074, -932, -4777, 12731, 2274, -544, 1282, 6102)),
+    ("ILCE-1", (8161, -2947, -739, -4811, 12668, 2389, -437, 1229, 6524)),
+    ("ILCE-7RM6", (11765, -5595, -1192, -3689, 11507, 2485, 51, 681, 5731)),
+    ("ILCE-7RM5", (8200, -2976, -719, -4296, 12053, 2532, -429, 1282, 5774)),
+    ("ILCE-7RM4", (7662, -2686, -660, -5240, 12965, 2530, -796, 1508, 6167)),
+    ("ILCE-7RM3", (6640, -1847, -503, -5238, 13010, 2474, -993, 1673, 6527)),
+    ("ILCE-7RM2", (6629, -1900, -483, -4618, 12349, 2550, -622, 1381, 6514)),
+    ("ILCE-7R", (4913, -541, -202, -6130, 13513, 2906, -1564, 2151, 7183)),
+    ("ILCE-7SM3", (6912, -2127, -469, -4470, 12175, 2587, -398, 1478, 6492)),
+    ("ILCE-7S", (5838, -1430, -246, -3497, 11477, 2297, -748, 1885, 5778)),
+    ("ILCE-7CR", (8200, -2976, -719, -4296, 12053, 2532, -429, 1282, 5774)),
+    ("ILCE-7CM2", (7460, -2365, -588, -5687, 13442, 2474, -624, 1156, 6584)),
+    ("ILCE-7C", (7374, -2389, -551, -5435, 13162, 2519, -1006, 1795, 6552)),
+    ("ILCE-7M5", (9089, -3577, -787, -3563, 11326, 2557, -114, 928, 5904)),
+    ("ILCE-7M4", (7460, -2365, -588, -5687, 13442, 2474, -624, 1156, 6584)),
+    ("ILCE-7M3", (7374, -2389, -551, -5435, 13162, 2519, -1006, 1795, 6552)),
+    ("ILCE-7", (5271, -712, -347, -6153, 13653, 2763, -1601, 2366, 7242)),
+    ("ILCE-9M3", (9811, -3908, -752, -3704, 11577, 2417, -73, 950, 5980)),
+    ("ILCE-9", (6389, -1703, -378, -4562, 12265, 2587, -670, 1489, 6550)),
+    ("ILCE-6100", (7657, -2847, -607, -4083, 11966, 2389, -684, 1418, 5844)),
+    ("ILCE-6300", (5973, -1695, -419, -3826, 11797, 2293, -639, 1398, 5789)),
+    ("ILCE-6400", (7657, -2847, -607, -4083, 11966, 2389, -684, 1418, 5844)),
+    ("ILCE-6500", (5973, -1695, -419, -3826, 11797, 2293, -639, 1398, 5789)),
+    ("ILCE-6600", (7657, -2847, -607, -4083, 11966, 2389, -684, 1418, 5844)),
+    ("ILCE-6700", (6972, -2408, -600, -4330, 12101, 2515, -388, 1277, 5847)),
+    ("ILCE-", (5991, -1456, -455, -4764, 12135, 2980, -707, 1425, 6701)),
+    ("ILME-FX2", (7460, -2365, -588, -5687, 13442, 2474, -624, 1156, 6584)),
+    ("ILME-FX30", (6972, -2408, -600, -4330, 12101, 2515, -388, 1277, 5847)),
+    ("ILME-FX3", (6912, -2127, -469, -4470, 12175, 2587, -398, 1478, 6492)),
+    ("ILX-LR1", (8200, -2976, -719, -4296, 12053, 2532, -429, 1282, 5774)),
+    ("NEX-5N", (5991, -1456, -455, -4764, 12135, 2980, -707, 1425, 6701)),
+    ("NEX-5R", (6129, -1545, -418, -4930, 12490, 2743, -977, 1693, 6615)),
+    ("NEX-5T", (6129, -1545, -418, -4930, 12490, 2743, -977, 1693, 6615)),
+    ("NEX-5", (6549, -1550, -436, -4880, 12435, 2753, -854, 1868, 6976)),
+    ("NEX-3N", (6129, -1545, -418, -4930, 12490, 2743, -977, 1693, 6615)),
+    ("NEX-3", (6549, -1550, -436, -4880, 12435, 2753, -854, 1868, 6976)),
+    ("NEX-6", (6129, -1545, -418, -4930, 12490, 2743, -977, 1693, 6615)),
+    ("NEX-7", (5491, -1192, -363, -4951, 12342, 2948, -911, 1722, 7192)),
+    ("NEX-VG30", (6129, -1545, -418, -4930, 12490, 2743, -977, 1693, 6615)),
+    ("NEX-VG900", (6344, -1612, -462, -4863, 12477, 2681, -865, 1786, 6899)),
+    ("NEX-", (5991, -1456, -455, -4764, 12135, 2980, -707, 1425, 6701)),
+    ("SLT-A33", (6069, -1221, -366, -5221, 12779, 2734, -1024, 2066, 6834)),
+    ("SLT-A35", (5986, -1618, -415, -4557, 11820, 3120, -681, 1404, 6971)),
+    ("SLT-A37", (5991, -1456, -455, -4764, 12135, 2980, -707, 1425, 6701)),
+    ("SLT-A55", (5932, -1492, -411, -4813, 12285, 2856, -741, 1524, 6739)),
+    ("SLT-A5", (5991, -1456, -455, -4764, 12135, 2980, -707, 1425, 6701)),
+    ("SLT-A65", (5491, -1192, -363, -4951, 12342, 2948, -911, 1722, 7192)),
+    ("SLT-A77", (5491, -1192, -363, -4951, 12342, 2948, -911, 1722, 7192)),
+    ("SLT-A99", (6344, -1612, -462, -4863, 12477, 2681, -865, 1786, 6899)),
+    ("SLT-A", (5986, -1618, -415, -4557, 11820, 3120, -681, 1404, 6971)),
+    ("MODEL-NAME", (5491, -1192, -363, -4951, 12342, 2948, -911, 1722, 7192)),
+)
+
+
+def table_entry(model):
+    """The table's matrix for a model: the first entry the name starts with; None if none."""
+    for name, coefficients in CAMERA_FROM_XYZ:
+        if model and model.startswith(name):
+            return coefficients
+    return None
 
 # sRGB's (and BT.709's) red, green and blue in XYZ, D65 white.
 XYZ_FROM_SRGB = ((0.412453, 0.357580, 0.180423),
@@ -263,7 +360,7 @@ def srgb_from_camera(model):
     inverse of sRGB-to-camera, each row of that scaled so white stays white
     (as dcraw and LibRaw do). None for a camera not in the table.
     """
-    coefficients = CAMERA_FROM_XYZ.get(model)
+    coefficients = table_entry(model)
     if coefficients is None:
         return None
     return srgb_from_camera_matrix([c / 10000.0 for c in coefficients])
@@ -307,7 +404,7 @@ def multiply(a, b):
 
 def camera_from_xyz(model):
     """The camera's colour matrix as the table has it (XYZ D65 to camera, times 10000), or None."""
-    coefficients = CAMERA_FROM_XYZ.get(model)
+    coefficients = table_entry(model)
     return list(coefficients) if coefficients is not None else None
 
 
@@ -435,10 +532,10 @@ def to_srgb(camera, top, srgb_from_camera_matrix):
 # ------------------------------------------------------------------------ PNG
 
 @njit
-def filtered_band(r, g, b, scale, first, last, raw):
-    """Rows first .. last - 1 as PNG lines with filter "up" (each byte minus the one above it)."""
+def filtered_band(r, g, b, scale, first, last, raw, sample_bytes):
+    """Rows first .. last - 1 as PNG lines with filter "up" (each byte minus the one above it), 1 or 2 bytes a sample."""
     width = r.shape[1]
-    line_bytes = 1 + width * 6
+    line_bytes = 1 + width * 3 * sample_bytes
     for y in range(first, last):
         at = (y - first) * line_bytes
         raw[at] = 2
@@ -447,8 +544,16 @@ def filtered_band(r, g, b, scale, first, last, raw):
                 plane = r if c == 0 else g if c == 1 else b
                 v = np.int64(plane[y, x]) * scale
                 above = np.int64(plane[y - 1, x]) * scale if y > 0 else 0
-                raw[at + 1 + x * 6 + c * 2] = ((v >> 8) - (above >> 8)) & 0xff
-                raw[at + 2 + x * 6 + c * 2] = (v - above) & 0xff
+                if sample_bytes == 1:
+                    raw[at + 1 + x * 3 + c] = (v - above) & 0xff
+                else:
+                    raw[at + 1 + x * 6 + c * 2] = ((v >> 8) - (above >> 8)) & 0xff
+                    raw[at + 2 + x * 6 + c * 2] = (v - above) & 0xff
+
+
+def to_eight_bits(rgb):
+    """sRGB's 16-bit values rounded to 8 bits (0 to 65535 to 0 to 255), for SRGB8."""
+    return tuple(((p.astype(np.int64) * 255 + 32767) // 65535).astype(np.uint16) for p in rgb)
 
 
 def adler32_combine(adler1, adler2, length2):
@@ -475,10 +580,11 @@ def chunk(out, kind, data):
     out.write(struct.pack(">I", len(data)) + name + data + struct.pack(">I", zlib.crc32(name + data)))
 
 
-def write_png(path, rgb, width, height, scale, srgb, icc=None, text=None):
+def write_png(path, rgb, width, height, scale, srgb, icc=None, text=None, bits=16):
     """
-    Writes (red, green, blue) arrays of height x width as a 16-bit RGB PNG,
-    each value multiplied by `scale` (the result must fit in 16 bits): 1 for
+    Writes (red, green, blue) arrays of height x width as an RGB PNG of
+    `bits` (8 or 16) a channel, each value multiplied by `scale` (the result
+    must fit in those bits): 1 for
     sRGB values (srgb True: marked sRGB, and no profile is written), 4 for
     linear values (marked gamma 1). icc is a colour profile for the values
     (from icc_profile), or None; text a dict of keyword: text for tEXt
@@ -492,8 +598,8 @@ def write_png(path, rgb, width, height, scale, srgb, icc=None, text=None):
 
     def deflate(k):
         first, last = k * band_rows, min(height, (k + 1) * band_rows)
-        raw = np.zeros((last - first) * (1 + width * 6), dtype=np.uint8)
-        filtered_band(r, g, b, scale, first, last, raw)
+        raw = np.zeros((last - first) * (1 + width * 3 * (bits // 8)), dtype=np.uint8)
+        filtered_band(r, g, b, scale, first, last, raw, bits // 8)
         deflater = zlib.compressobj(6, zlib.DEFLATED, -15)   # raw deflate: the zlib wrapper is added once
         data = deflater.compress(raw)
         data += deflater.flush(zlib.Z_FINISH if k == bands - 1 else zlib.Z_SYNC_FLUSH)
@@ -507,8 +613,8 @@ def write_png(path, rgb, width, height, scale, srgb, icc=None, text=None):
 
     with open(path, "wb") as out:
         out.write(b"\x89PNG\r\n\x1a\n")
-        # 16 bits per channel, RGB, deflate, adaptive filtering (per line), not interlaced
-        chunk(out, "IHDR", struct.pack(">IIBBBBB", width, height, 16, 2, 0, 0, 0))
+        # 8 or 16 bits per channel, RGB, deflate, adaptive filtering (per line), not interlaced
+        chunk(out, "IHDR", struct.pack(">IIBBBBB", width, height, bits, 2, 0, 0, 0))
         if srgb:
             chunk(out, "sRGB", bytes([0]))                      # perceptual rendering intent
             chunk(out, "gAMA", bytes([0, 0, 0xb1, 0x8f]))       # 45455, for readers without sRGB
@@ -534,20 +640,21 @@ def write_png(path, rgb, width, height, scale, srgb, icc=None, text=None):
 CAMERA = 0           # the camera's colours as they are
 WHITE_BALANCED = 1   # the camera's colours, white-balanced
 SRGB = 2             # standard sRGB
+SRGB8 = 3            # standard sRGB in 8 bits (SRGB's values, rounded), as a JPEG holds
 OUTPUT_NAMES = ("Camera colours, linear (nothing applied)", "Camera colours, linear, white-balanced",
-                "sRGB (white balance, colour matrix, sRGB curve)")
+                "sRGB (white balance, colour matrix, sRGB curve)", "sRGB in 8 bits (as a JPEG holds)")
 
 
 def convert(arw, path, output, upright=False):
     """
     Demosaics an ARW (already read) into a 16-bit PNG, with an ICC profile
     and text entries saying what its values are. output is CAMERA,
-    WHITE_BALANCED or SRGB; upright True turns the image as the camera says
-    it was held (the file's Orientation tag). Returns what was written, in
-    words; raises IOError if the file lacks what the output needs (a colour
-    matrix for SRGB, a white balance for SRGB and WHITE_BALANCED).
+    WHITE_BALANCED, SRGB or SRGB8; upright True turns the image as the camera
+    says it was held (the file's Orientation tag). Returns what was written,
+    in words; raises IOError if the file lacks what the output needs (a
+    colour matrix for SRGB and SRGB8, a white balance for all but CAMERA).
     """
-    srgb, balance = output == SRGB, output == WHITE_BALANCED
+    srgb, balance, eight = output in (SRGB, SRGB8), output == WHITE_BALANCED, output == SRGB8
     matrix = srgb_from_camera(arw.model)
     if srgb and matrix is None:
         raise IOError("no colour matrix for " + arw.model + "; the camera's own colours can still be written")
@@ -563,7 +670,8 @@ def convert(arw, path, output, upright=False):
     }
     arw.exif.put_text(text)
     text.update({
-        "Description": "sRGB, 16-bit: camera white balance, colour matrix and sRGB curve applied" if srgb
+        "Description": "sRGB, 8-bit: camera white balance, colour matrix and sRGB curve applied; the 16-bit values rounded"
+        if eight else "sRGB, 16-bit: camera white balance, colour matrix and sRGB curve applied" if srgb
         else "Camera RGB, linear, demosaiced; black level subtracted"
              + (", camera white balance applied" if balance else ", no white balance applied")
              + "; PNG value = camera value x %d" % scale,
@@ -588,10 +696,12 @@ def convert(arw, path, output, upright=False):
         text["Orientation"] = "turned upright (the file's Orientation %d)" % arw.orientation
         if turns_sideways(arw.orientation):
             width, height = height, width
-    write_png(path, rgb, width, height, scale, srgb, profile, text)
+    if eight:
+        rgb = to_eight_bits(rgb)
+    write_png(path, rgb, width, height, scale, srgb, profile, text, 8 if eight else 16)
     return "%s: %d x %d, %s" % (path, width, height,
-                                "sRGB" if srgb else "camera colours, linear, white-balanced" if balance
-                                else "camera colours, linear")
+                                "sRGB, 8 bits" if eight else "sRGB" if srgb
+                                else "camera colours, linear, white-balanced" if balance else "camera colours, linear")
 
 
 def turns_sideways(orientation):
@@ -633,7 +743,7 @@ def orient(rgb, orientation):
 
 def main():
     if len(sys.argv) < 3:
-        print("Usage: python3 arw_demosaic.py file.ARW out.png [--white-balance | --srgb]")
+        print("Usage: python3 arw_demosaic.py file.ARW out.png [--white-balance | --srgb | --srgb8]")
         return
     output = CAMERA
     for option in sys.argv[3:]:
@@ -641,6 +751,8 @@ def main():
             output = WHITE_BALANCED
         elif option == "--srgb":
             output = SRGB
+        elif option == "--srgb8":
+            output = SRGB8
         else:
             print("Unknown option " + option)
             return

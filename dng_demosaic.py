@@ -20,7 +20,7 @@ file's own values exactly (generic_writer.py finds their precision: 10 bits
 for a MotionCam DNG, 12 for a Samsung one); with gain maps they keep the
 gains' fractions too.
 
-    python3 dng_demosaic.py file.dng out.png [--white-balance | --srgb]
+    python3 dng_demosaic.py file.dng out.png [--white-balance | --srgb | --srgb8]
 
 demosaicer.py does the same in a window, for ARW and DNG files and folders
 of them.
@@ -35,7 +35,7 @@ import numpy as np
 import arw_demosaic as ad
 import dng_reader
 import exif as exif_module
-from arw_demosaic import CAMERA, WHITE_BALANCED, SRGB, java_f6, jround
+from arw_demosaic import CAMERA, WHITE_BALANCED, SRGB, SRGB8, java_f6, jround
 from numba_support import njit
 
 
@@ -85,12 +85,12 @@ def convert(dng, path, output, upright=False):
     """
     Demosaics a DNG (already read) into a 16-bit PNG, with an ICC profile and
     text entries saying what its values are. output is CAMERA,
-    WHITE_BALANCED or SRGB; upright True turns the image as the camera says
-    it was held (the file's Orientation tag). Returns what was written, in
-    words; raises IOError if the file lacks what the output needs (a colour
-    matrix for SRGB, a white balance for SRGB and WHITE_BALANCED).
+    WHITE_BALANCED, SRGB or SRGB8; upright True turns the image as the camera
+    says it was held (the file's Orientation tag). Returns what was written,
+    in words; raises IOError if the file lacks what the output needs (a
+    colour matrix for SRGB and SRGB8, a white balance for all but CAMERA).
     """
-    srgb, balance = output == SRGB, output == WHITE_BALANCED
+    srgb, balance, eight = output in (SRGB, SRGB8), output == WHITE_BALANCED, output == SRGB8
     matrix = ad.srgb_from_camera_matrix(dng.camera_from_xyz) if dng.camera_from_xyz is not None else None
     if srgb and matrix is None:
         raise IOError("the file has no colour matrix; the camera's own colours can still be written")
@@ -107,7 +107,8 @@ def convert(dng, path, output, upright=False):
     }
     dng.exif.put_text(text)
     text["Description"] = (
-        "sRGB, 16-bit: camera white balance, colour matrix and sRGB curve applied" if srgb
+        "sRGB, 8-bit: camera white balance, colour matrix and sRGB curve applied; the 16-bit values rounded" if eight
+        else "sRGB, 16-bit: camera white balance, colour matrix and sRGB curve applied" if srgb
         else "Camera RGB, linear, " + ("demosaiced" if dng.is_mosaic() else "linear raw (demosaiced by the camera)")
         + "; black level subtracted" + (", lens shading (GainMap) applied" if dng.gain_maps > 0 else "")
         + (", camera white balance applied" if balance else ", no white balance applied")
@@ -140,15 +141,17 @@ def convert(dng, path, output, upright=False):
         text["Orientation"] = "turned upright (the file's Orientation %d)" % dng.orientation
         if ad.turns_sideways(dng.orientation):
             width, height = height, width
-    ad.write_png(path, rgb, width, height, scale, srgb, profile, text)
+    if eight:
+        rgb = ad.to_eight_bits(rgb)
+    ad.write_png(path, rgb, width, height, scale, srgb, profile, text, 8 if eight else 16)
     return "%s: %d x %d, %s" % (path, width, height,
-                                "sRGB" if srgb else "camera colours, linear, white-balanced" if balance
-                                else "camera colours, linear")
+                                "sRGB, 8 bits" if eight else "sRGB" if srgb
+                                else "camera colours, linear, white-balanced" if balance else "camera colours, linear")
 
 
 def main():
     if len(sys.argv) < 3:
-        print("Usage: python3 dng_demosaic.py file.dng out.png [--white-balance | --srgb]")
+        print("Usage: python3 dng_demosaic.py file.dng out.png [--white-balance | --srgb | --srgb8]")
         return
     output = CAMERA
     for option in sys.argv[3:]:
@@ -156,6 +159,8 @@ def main():
             output = WHITE_BALANCED
         elif option == "--srgb":
             output = SRGB
+        elif option == "--srgb8":
+            output = SRGB8
         else:
             print("Unknown option " + option)
             return

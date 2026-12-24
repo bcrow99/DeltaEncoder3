@@ -9,7 +9,7 @@ version's, byte for byte.
 In windows: python3 demosaicer.py [file.ARW | file.dng]. A raw file chosen
 (or named) is read and shown in a window of its own, upright, in sRGB with
 the camera's white balance. File > Save... asks which values to write (the
-camera's colours as they are, white-balanced, or sRGB), whether to turn the
+camera's colours as they are, white-balanced, sRGB, or sRGB in 8 bits), whether to turn the
 image upright (as the camera says it was held), and where, then writes the
 PNG; File > Open... opens another file in another window; File > Convert
 Folder... converts every ARW and DNG in a folder (the same questions, and a
@@ -18,14 +18,15 @@ its own that shows how far it has got. What's done is shown in the
 windows' titles and printed.
 
 From the command line: python3 demosaicer.py in out [--white-balance |
---srgb] [--as-stored]. in is a raw file or a folder of them, out the PNG to
+--srgb | --srgb8] [--as-stored]. in is a raw file or a folder of them, out the PNG to
 write or a folder for the PNGs (made if it isn't there). By default the
 camera's own linear colours, turned upright; --white-balance also applies
-the camera's white balance; --srgb gives standard sRGB; --as-stored leaves
+the camera's white balance; --srgb gives standard sRGB, and --srgb8 the
+same in 8 bits (as a JPEG holds); --as-stored leaves
 the image as the sensor recorded it.
 
 A folder's PNGs are named after the raw files: name.png, name_wb.png
-(white-balanced) or name_srgb.png.
+(white-balanced), name_srgb.png or name_srgb8.png.
 """
 
 import os
@@ -40,7 +41,7 @@ import arw_demosaic as ad
 import arw_reader
 import dng_demosaic
 import dng_reader
-from arw_demosaic import CAMERA, WHITE_BALANCED, SRGB, OUTPUT_NAMES
+from arw_demosaic import CAMERA, WHITE_BALANCED, SRGB, SRGB8, OUTPUT_NAMES
 
 
 # ------------------------------------------------------------------ raw files
@@ -120,9 +121,9 @@ class RawFile:
 
 
 def png_name(raw_path, which):
-    """The PNG's name for a raw file: name.png, name_wb.png or name_srgb.png."""
+    """The PNG's name for a raw file: name.png, name_wb.png, name_srgb.png or name_srgb8.png."""
     base = re.sub(r"(?i)\.(arw|dng)$", "", os.path.basename(raw_path), count=1)
-    return base + ("_srgb" if which == SRGB else "_wb" if which == WHITE_BALANCED else "") + ".png"
+    return base + ("_srgb8" if which == SRGB8 else "_srgb" if which == SRGB else "_wb" if which == WHITE_BALANCED else "") + ".png"
 
 
 def reason(e, path):
@@ -152,12 +153,14 @@ def command_line(args):
             which = WHITE_BALANCED
         elif option == "--srgb":
             which = SRGB
+        elif option == "--srgb8":
+            which = SRGB8
         elif option == "--as-stored":
             turn = False
         else:
             print("Unknown option " + option)
             print("Usage: python3 demosaicer.py [file]   (in windows)")
-            print("       python3 demosaicer.py in out [--white-balance | --srgb] [--as-stored]")
+            print("       python3 demosaicer.py in out [--white-balance | --srgb | --srgb8] [--as-stored]")
             return 1
     source, out = args[0], args[1]
     if os.path.isdir(source):
@@ -375,7 +378,7 @@ def ask_options(parent, title, raw, go):
     layout.addWidget(QLabel("The values to write:"))
     group = QButtonGroup(dialog)
     choice = []
-    for i in range(3):
+    for i in range(len(OUTPUT_NAMES)):
         button = QRadioButton(OUTPUT_NAMES[i])
         button.setChecked(_output == i)
         group.addButton(button, i)
@@ -386,8 +389,10 @@ def ask_options(parent, title, raw, go):
         if raw.white_balance() is None:
             choice[WHITE_BALANCED].setEnabled(False)
             choice[SRGB].setEnabled(False)
+            choice[SRGB8].setEnabled(False)
         if raw.srgb_from_camera() is None:
             choice[SRGB].setEnabled(False)
+            choice[SRGB8].setEnabled(False)
         if not choice[_output].isEnabled():
             choice[CAMERA].setChecked(True)
     layout.addWidget(QLabel(" "))
