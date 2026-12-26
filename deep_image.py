@@ -1,5 +1,5 @@
 """
-deep_image.py version 1.0 -- DeepImage.java for Python.
+deep_image.py version 1.1 -- DeepImage.java for Python.
 
 A deep image: a 16-bit-per-channel PNG whose values have more than 8 bits of
 precision, such as arw_demosaic.py's (14-bit camera values, times 4), and
@@ -26,7 +26,15 @@ import viewer_support as vs
 from numba_support import njit
 
 PREFIX_ID = ord('D')   # the prefix's first byte, ahead of the usual coded format
-PREFIX_VERSION = 1     # the prefix's version
+# The prefix's version: 2, the coding's contexts see the deltas and values
+# shifted right by DeepImage.context_shift (about 10-bit sizes: 2-10% smaller
+# files than 1's); 1 (still read), as they are.
+PREFIX_VERSION = 2
+# The size, in bits, a deep image's contexts see its values at
+# (context_shift): the coding's context tables are made for 8-bit images'
+# deltas, and a 14-bit image's lossless deltas code smallest seen at about 10
+# bits (measured on A7 IV files: 8, 9, 10, 11 and 12 bits tried).
+CONTEXT_BITS = 10
 
 
 def is_deep_png(path):
@@ -86,7 +94,7 @@ def read(path):
     unused = 0 if every == 0 else min(8, (every & -every).bit_length() - 1)
     if unused > 0:
         rgb >>= unused
-    return DeepImage(w, h, 16 - unused, rgb, text, icc, linear)
+    return DeepImage(w, h, 16 - unused, rgb, text, icc, linear, PREFIX_VERSION)
 
 
 class DeepImage:
@@ -100,9 +108,11 @@ class DeepImage:
       text           the PNG's text entries, in order
       icc_profile    the PNG's ICC profile (bytes), or None
       linear         the PNG says its values are linear (gamma 1)
+      version        the prefix version of the file it was read from
+                     (PREFIX_VERSION for one read from a PNG)
     """
 
-    def __init__(self, width, height, depth, rgb, text, icc_profile, linear):
+    def __init__(self, width, height, depth, rgb, text, icc_profile, linear, version=PREFIX_VERSION):
         self.width = width
         self.height = height
         self.depth = depth
@@ -110,6 +120,16 @@ class DeepImage:
         self.text = text
         self.icc_profile = icc_profile
         self.linear = linear
+        self.version = version
+
+    def context_shift(self, colour_shift):
+        """The shift the coding's contexts see the values and deltas with
+        (prefix version 2; DeepImage.contextShift): the bits above
+        CONTEXT_BITS left after the Color Resolution drops colour_shift, 0 if
+        none (or for a version 1 file)."""
+        if self.version < 2:
+            return 0
+        return max(0, self.depth - colour_shift - CONTEXT_BITS)
 
     # ------------------------------------------------------------ preview
 
@@ -202,8 +222,8 @@ def read_prefix(inp, width, height, name):
     """Reads the prefix (java_io.DataInput), after its first byte (PREFIX_ID).
     Returns the description (no values)."""
     version = inp.read_unsigned_byte()
-    if version != PREFIX_VERSION:
-        raise IOError("%s has deep-image prefix version %d; this reader reads version %d only." % (name, version, PREFIX_VERSION))
+    if version < 1 or version > PREFIX_VERSION:
+        raise IOError("%s has deep-image prefix version %d; this reader reads versions 1 to %d." % (name, version, PREFIX_VERSION))
     depth = inp.read_unsigned_byte()
     if depth < 9 or depth > 16:
         raise IOError("%s: a depth of %d bits." % (name, depth))
@@ -214,7 +234,7 @@ def read_prefix(inp, width, height, name):
         text[key] = inp.read_utf()
     length = inp.read_int()
     icc = inp.read_fully(length) if length > 0 else None
-    return DeepImage(width, height, depth, None, text, icc, linear)
+    return DeepImage(width, height, depth, None, text, icc, linear, version)
 
 
 # ------------------------------------------------------------ the curve

@@ -117,7 +117,7 @@ DELTA_NAMES = ("LS", "Avg")
 MAX_BANDS = 64                  # the most bands Save offers (GenericWriter.MAX_BANDS)
 
 
-def encode(value, mins, xdim, image_xdim, image_ydim, pixel_shift, pixel_quant, n, delta_type, entropy_type, check=False):
+def encode(value, mins, xdim, image_xdim, image_ydim, pixel_shift, pixel_quant, n, delta_type, entropy_type, check=False, shift=0):
     """Codes the channels (as quantized, in coding order, difference
     channels less their minimums mins) and returns (the file's bytes, the
     seconds the decode check took) (GenericWriter.encode). Header: the
@@ -144,7 +144,10 @@ def encode(value, mins, xdim, image_xdim, image_ydim, pixel_shift, pixel_quant, 
     while the next channel's deltas are found. Once everything is coded, if
     check is set, each band's channels are checked by decoding them back, at
     the same time; the time that took is returned (0 without it), so the
-    coding can be timed without it."""
+    coding can be timed without it. shift: the contexts' (a deep image's,
+    deep_image.DeepImage.context_shift; 0 for 8-bit images): the context
+    aware coding and Context tables see the deltas and values shifted right
+    by it (neighbour Huffman sees them as they are)."""
     alone = entropy_type != ENTROPY_MIXED   # each channel coded on its own
     value = [np.asarray(v, dtype=np.int64) for v in value]
     rows = len(value[0]) // xdim
@@ -161,9 +164,9 @@ def encode(value, mins, xdim, image_xdim, image_ydim, pixel_shift, pixel_quant, 
         elif entropy_type == ENTROPY_NEIGHBOUR:
             coded[b][i] = nm.neighbour_code(d[b][i], value[i], band_start(b, n, rows) * xdim, xdim)
         elif entropy_type == ENTROPY_TABLES:
-            coded[b][i] = ct.code(d[b][i], value[i], band_start(b, n, rows) * xdim, xdim)
+            coded[b][i] = ct.code(d[b][i], value[i], band_start(b, n, rows) * xdim, xdim, shift)
         else:
-            coded[b][i] = dm.pack_mixed_deltas(d[b][i], band(b, i), d[b][:i], xdim, True)
+            coded[b][i] = dm.pack_mixed_deltas(d[b][i], band(b, i), d[b][:i], xdim, True, shift)
 
     def check_band(b, i):
         dd = np.asarray(d[b][i], dtype=np.int64)
@@ -171,14 +174,16 @@ def encode(value, mins, xdim, image_xdim, image_ydim, pixel_shift, pixel_quant, 
             if entropy_type == ENTROPY_HUFFMAN:
                 back = hw.huffman_decode(DataInput(coded[b][i]), len(dd))
             elif entropy_type == ENTROPY_TABLES:
-                back = ct.decode_known(ct.read(DataInput(coded[b][i])), value[i], band_start(b, n, rows) * xdim, dd, xdim)
+                h = ct.read(DataInput(coded[b][i]))
+                h.shift = shift
+                back = ct.decode_known(h, value[i], band_start(b, n, rows) * xdim, dd, xdim)
             else:
                 back = nm.neighbour_decode_known(nm.neighbour_read(DataInput(coded[b][i])), value[i], band_start(b, n, rows) * xdim, dd, xdim)
             # (Delta 0 isn't coded: the band's first value, init, is written instead.)
             same = len(back) == len(dd) and np.array_equal(back[1:], dd[1:])
         else:
             ch = band(b, i)
-            back = dm.unpack_mixed_deltas(coded[b][i], ch, d[b][:i], xdim, ch - dd)
+            back = dm.unpack_mixed_deltas(coded[b][i], ch, d[b][:i], xdim, ch - dd, shift)
             same = np.array_equal(back, dd)
         if not same:
             print("WARNING: band %d channel %d deltas do not decode back." % (b, i))
@@ -325,11 +330,20 @@ class GenericCoder(SimpleCoder2):
         """The image's size uncoded: a byte a value, or two for a deep image."""
         return super().raw_size() * (2 if self.deep is not None else 1)
 
+    def context_shift(self):
+        """The contexts' shift save codes with: a deep image's
+        (DeepImage.context_shift, at the Color Resolution), 0 for an 8-bit
+        image."""
+        if self.deep is None:
+            return 0
+        return self.deep.context_shift(self.pixel_shift)
+
     def encode(self):
         """(The file's bytes, the seconds the decode check took) (encode),
         a deep image's prefix first."""
         data, check = encode(self.value_list, self.channel_min, self.delta_xdim, self.image_xdim, self.image_ydim, self.pixel_shift, self.pixel_quant,
-                             self.bands_used(), self.delta_type, self.entropy_type, self.decode_check)
+                             self.bands_used(), self.delta_type, self.entropy_type, self.decode_check,
+                             self.context_shift())
         if self.deep is not None:
             data = self.deep.prefix() + data   # ahead of the usual format
         return data, check

@@ -213,17 +213,19 @@ def _tables(count, steps, prec, weight):
 
 
 @njit(inline="always")   # called per pixel: a call passing arrays is slow in Numba
-def _own_context(k, x, y, d, v, xdim, act_table, pred):
+def _own_context(k, x, y, d, v, xdim, act_table, pred, shift):
     """A delta's own context (ContextTables.ownContext): the activity bucket
     of its neighbours' deltas (left, above, above left and above right, those
     there are) times the opinion levels, plus, inside the image (row 1 on,
     but the first and last columns), the gradient level of the median edge
     detector's prediction less the rebuilding's (pred); elsewhere the middle
-    level."""
+    level. The activity and that difference are shifted right by shift (a
+    deep image's contexts' shift, deep_image.DeepImage.context_shift; 0 for
+    8-bit images)."""
     o = LEVELS // 2
     if y >= 1 and x >= 1 and x < xdim - 1:
         a = abs(d[k - 1]) + abs(d[k - xdim]) + abs(d[k - xdim - 1]) + abs(d[k - xdim + 1])
-        o += dm._gradient_level(dm._med(v[k - 1], v[k - xdim], v[k - xdim - 1]) - pred)
+        o += dm._gradient_level((dm._med(v[k - 1], v[k - xdim], v[k - xdim - 1]) - pred) >> shift)
     else:
         a = abs(d[k - 1]) if x > 0 else 0
         if y > 0:
@@ -232,16 +234,17 @@ def _own_context(k, x, y, d, v, xdim, act_table, pred):
                 a += abs(d[k - xdim - 1])
             if x < xdim - 1:
                 a += abs(d[k - xdim + 1])
+    a = a >> shift
     return act_table[min(a, act_table.shape[0] - 1)] * LEVELS + o
 
 
 @njit_no_refs   # (no arrays made: see numba_support; a per-pixel loop with them is several times slower)
-def _own_count(sym, d, v, xdim, act_table, count, cc):
+def _own_count(sym, d, v, xdim, act_table, count, cc, shift):
     """Each pixel's own context (into cc) and the symbols' counts by context."""
     k = 0
     for y in range(sym.shape[0] // xdim):
         for x in range(xdim):
-            c = _own_context(k, x, y, d, v, xdim, act_table, v[k] - d[k])
+            c = _own_context(k, x, y, d, v, xdim, act_table, v[k] - d[k], shift)
             cc[k] = c
             count[c, sym[k]] += 1
             k += 1
@@ -281,11 +284,12 @@ def _rans(sym, cc, freq, cum, prec, buf):
     return p
 
 
-def code(delta, value, offset, xdim):
+def code(delta, value, offset, xdim, shift=0):
     """A channel's deltas Context tables coded, version 2 (ContextTables.code;
     see the top of this module): value the channel's values as the decoder
     rebuilds them (for the second opinions, the predictions value - delta),
-    the band's from offset on."""
+    the band's from offset on; shift: the contexts' (a deep image's,
+    deep_image.DeepImage.context_shift: _own_context)."""
     from java_io import DataOutput
     d = np.ascontiguousarray(delta, dtype=np.int64)
     n = len(d)
@@ -295,7 +299,7 @@ def code(delta, value, offset, xdim):
     prec = precision(symbols)
     count = np.zeros((OWN_CONTEXTS, symbols), dtype=np.int64)
     cc = np.empty(n, dtype=np.int64)
-    _own_count(sym, d, v, int(xdim), dm.MIX_ACTIVITY_TABLE, count, cc)
+    _own_count(sym, d, v, int(xdim), dm.MIX_ACTIVITY_TABLE, count, cc, int(shift))
     best = None
     for st in (1, 2):
         freq, length, size, pv, pb = _tables(count, st, prec, WEIGHT)
@@ -323,13 +327,15 @@ def code(delta, value, offset, xdim):
 # ---- The decoding ----------------------------------------------------------
 
 class TablesChannel:
-    """A channel's coding as code wrote it (read)."""
-    __slots__ = ("value", "model", "merged", "steps", "precision", "tables", "code")
+    """A channel's coding as code wrote it (read); shift, the contexts' it
+    was coded with (a deep image's), set by the reader after reading."""
+    __slots__ = ("value", "model", "merged", "steps", "precision", "tables", "code", "shift")
 
 
 def read(inp):
     """Reads a channel's coding code wrote (ContextTables.read)."""
     h = TablesChannel()
+    h.shift = 0
     lo = inp.read_int()
     rank = dm.read_table(inp)
     h.value = np.zeros(len(rank), dtype=np.int64)
@@ -513,12 +519,12 @@ def _context(k, d, v, xdim, cb, fwd, c9b, m, act_table, j, pred):
 
 
 @njit(inline="always")   # called per pixel: a call passing arrays is slow in Numba
-def _ct_next(slot, freq, cum, look, code, st, value, model, merge, prec, k, d, v, xdim, cb, fwd, c9b, m, act_table, ctx, pred):
+def _ct_next(slot, freq, cum, look, code, st, value, model, merge, prec, k, d, v, xdim, cb, fwd, c9b, m, act_table, ctx, pred, shift):
     """Decodes delta k into d[k] (ContextTables.TablesDecoder.decode): its
     context (version 2's own, or version 1's), then _ct_symbol."""
     if model == OWN:
         y = k // xdim
-        c = _own_context(k, k - y * xdim, y, d, v, xdim, act_table, pred)
+        c = _own_context(k, k - y * xdim, y, d, v, xdim, act_table, pred, shift)
     else:
         c = _context(k, d, v, xdim, cb, fwd, c9b, m, act_table, model, pred)
         if merge:
@@ -550,10 +556,10 @@ def _ct_symbol(slot, freq, cum, look, code, st, value, prec, c, k, d):
 
 
 @njit_no_refs   # (no arrays made: see numba_support)
-def _ct_known(slot, freq, cum, look, code, st, value, model, merge, prec, d, v, delta, xdim, cb, fwd, c9b, m, act_table, ctx):
+def _ct_known(slot, freq, cum, look, code, st, value, model, merge, prec, d, v, delta, xdim, cb, fwd, c9b, m, act_table, ctx, shift):
     """The writers' check (decode_known): the deltas decoded with the values known."""
     for k in range(d.shape[0]):
-        _ct_next(slot, freq, cum, look, code, st, value, model, merge, prec, k, d, v, xdim, cb, fwd, c9b, m, act_table, ctx, v[k] - delta[k])
+        _ct_next(slot, freq, cum, look, code, st, value, model, merge, prec, k, d, v, xdim, cb, fwd, c9b, m, act_table, ctx, v[k] - delta[k], shift)
 
 
 def decode_known(h, value, offset, delta, xdim):
@@ -565,7 +571,8 @@ def decode_known(h, value, offset, delta, xdim):
     cb, fwd, c9b, m = dm._mix_setup([], xdim, len(dl))
     dec = decoder(h, m)
     d = np.zeros(len(dl), dtype=np.int64)
-    _ct_known(*dec, h.value, h.model, h.merged, h.precision, d, v, dl, int(xdim), cb, fwd, c9b, m, dm.MIX_ACTIVITY_TABLE, np.zeros(3, dtype=np.int64))
+    _ct_known(*dec, h.value, h.model, h.merged, h.precision, d, v, dl, int(xdim), cb, fwd, c9b, m, dm.MIX_ACTIVITY_TABLE, np.zeros(3, dtype=np.int64),
+              int(h.shift))
     finish(dec, h)
     return d
 
@@ -573,7 +580,7 @@ def decode_known(h, value, offset, delta, xdim):
 @njit_no_refs   # (no arrays made: see numba_support)
 def _ct_row_fit_row(ref, has_ref, xdim, ydim, init, every, coef, valid, z, delta, dst, y, r, col, points, win, a, b, dg, za, zd,
                     previous, cross, cb, fwd, c9b, earlier, m, act_table, ctx,
-                    slot, freq, cum, look, code, st, value, model, merge, prec):
+                    slot, freq, cum, look, code, st, value, model, merge, prec, shift):
     """Row y of a band's channel decoded and rebuilt from its RowFit deltas,
     the row's fits solved first (as delta_mapper._row_fit_row_inline, with
     this decoder); the earlier channels' terms filled first as far as row
@@ -584,7 +591,7 @@ def _ct_row_fit_row(ref, has_ref, xdim, ydim, init, every, coef, valid, z, delta
             dm._rf_advance(dst, ref, has_ref, xdim, y, r, col, 1, xdim - 1, za, zd)
         dm._rf_solve(col, xdim, r, nf, every, 0, points, coef, valid, win, a, b, dg)
     if m == 3:
-        dm._mix_earlier_rows(previous, xdim, ydim, dm.MIX_CROSS_TABLE, cross, cb, fwd, c9b, earlier, min(ydim, y + 1))
+        dm._mix_earlier_rows(previous, xdim, ydim, dm.MIX_CROSS_TABLE, cross, cb, fwd, c9b, earlier, min(ydim, y + 1), 0)
     for x in range(xdim):
         k = y * xdim + x
         pred = 0                    # the second opinions' prediction (interior only)
@@ -597,17 +604,17 @@ def _ct_row_fit_row(ref, has_ref, xdim, ydim, init, every, coef, valid, z, delta
         else:
             p = dm._rf_predict(dst, ref, has_ref, xdim, nf, y, x, every, coef, valid, z)
             pred = p
-        _ct_next(slot, freq, cum, look, code, st, value, model, merge, prec, k, delta, dst, xdim, cb, fwd, c9b, m, act_table, ctx, pred)
+        _ct_next(slot, freq, cum, look, code, st, value, model, merge, prec, k, delta, dst, xdim, cb, fwd, c9b, m, act_table, ctx, pred, shift)
         dst[k] = init if k == 0 else delta[k] + p
 
 
 @njit_no_refs   # (no arrays made: see numba_support)
 def _ct_average_row(xdim, ydim, init, delta, dst, y, previous, cross, cb, fwd, c9b, earlier, m, act_table, ctx,
-                    slot, freq, cum, look, code, st, value, model, merge, prec):
+                    slot, freq, cum, look, code, st, value, model, merge, prec, shift):
     """Row y of a band's channel decoded and rebuilt from its average deltas
     (as delta_mapper._average_row, with this decoder)."""
     if m == 3:
-        dm._mix_earlier_rows(previous, xdim, ydim, dm.MIX_CROSS_TABLE, cross, cb, fwd, c9b, earlier, min(ydim, y + 1))
+        dm._mix_earlier_rows(previous, xdim, ydim, dm.MIX_CROSS_TABLE, cross, cb, fwd, c9b, earlier, min(ydim, y + 1), 0)
     for x in range(xdim):
         k = y * xdim + x
         if k == 0:
@@ -618,12 +625,12 @@ def _ct_average_row(xdim, ydim, init, delta, dst, y, previous, cross, cb, fwd, c
             p = dst[k - xdim]
         else:
             p = jdiv(dst[k - 1] + dst[k - xdim], 2)
-        _ct_next(slot, freq, cum, look, code, st, value, model, merge, prec, k, delta, dst, xdim, cb, fwd, c9b, m, act_table, ctx, p)
+        _ct_next(slot, freq, cum, look, code, st, value, model, merge, prec, k, delta, dst, xdim, cb, fwd, c9b, m, act_table, ctx, p, shift)
         dst[k] = init if k == 0 else p + delta[k]
 
 
 @njit_no_refs   # (no arrays made: see numba_support)
-def _ct_own_average(xdim, ydim, init, delta, dst, act_table, slot, freq, cum, look, code, st, value, prec):
+def _ct_own_average(xdim, ydim, init, delta, dst, act_table, slot, freq, cum, look, code, st, value, prec, shift):
     """A band's channel (version 2: its own contexts) decoded and rebuilt
     from its average deltas, all of it in one call (ContextTables.average):
     as _ct_average_row and _ct_symbol, but with rANS's state in locals, and
@@ -648,7 +655,7 @@ def _ct_own_average(xdim, ydim, init, delta, dst, act_table, slot, freq, cum, lo
                 p = dst[k - xdim]
             else:
                 p = jdiv(dst[k - 1] + dst[k - xdim], 2)
-            r = slot[_own_context(k, c, y, delta, dst, xdim, act_table, p)]
+            r = slot[_own_context(k, c, y, delta, dst, xdim, act_table, p, shift)]
             if r < 0:
                 bad = 1
                 dk = 0
@@ -699,7 +706,7 @@ def channels(coded, xdim, ydim, init, average, radius, every):
             m = 3 if i > 0 and not own else 2     # (the earlier channels' terms: version 1's contexts only)
             ahead = (0 if average else 1) if own else 2
             dec = decoder(h, m)
-            args = (*dec, h.value, h.model, h.merged, h.precision)
+            args = (*dec, h.value, h.model, h.merged, h.precision, int(h.shift))
             terms = dm._mix_terms(n)   # cross, cb, fwd, c9b (zero for the first channel)
             earlier = np.zeros(2, dtype=np.int64)
             ctx = np.zeros(3, dtype=np.int64)
@@ -711,7 +718,8 @@ def channels(coded, xdim, ydim, init, average, radius, every):
                 w = dm._rf_work(nf)
             if own and average:   # (each channel on its own: all of it in one call)
                 padded = np.concatenate((dec[4], np.zeros(1, dtype=np.uint8)))   # (the coded bytes and a 0: see _ct_own_average)
-                _ct_own_average(xdim, ydim, int(init[i]), delta[i], value[i], dm.MIX_ACTIVITY_TABLE, *dec[:4], padded, dec[5], h.value, h.precision)
+                _ct_own_average(xdim, ydim, int(init[i]), delta[i], value[i], dm.MIX_ACTIVITY_TABLE, *dec[:4], padded, dec[5], h.value, h.precision,
+                                int(h.shift))
                 finish(dec, h)
                 return
             for y in range(ydim):

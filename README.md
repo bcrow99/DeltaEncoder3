@@ -23,6 +23,8 @@ python3 huffman_writer.py [image]    # Huffman format 'H' version 3 (the reader 
 python3 huffman_reader.py foo
 python3 generic_writer.py [image]    # Simple 2 'F' versions 2 and 3, Context tables 'T' version 2 (the reader reads 1 too), Huffman 'H' versions 3 and 4 (the reader reads 1 and 2 too), Neighbour Huffman 'N' version 3 (the reader reads 1 and 2 too)
 python3 generic_reader.py foo [out.png]   # with out.png, the decoded image written there too
+python3 generic_writer2.py [image]   # Generic 2 'G' version 2 (the reader reads 1 too)
+python3 generic_reader2.py foo [out.png]
 python3 block_writer.py [image]      # Block format 'B'
 python3 block_reader.py foo
 python3 packet_writer.py [image]     # Packet format 'P' version 1
@@ -91,6 +93,8 @@ after that it loads from the cache in `__pycache__`.
 | `huffman_reader.py` | HuffmanReader | `HuffmanDecoder` |
 | `generic_writer.py` | GenericWriter | `GenericCoder`: Simple 2's channels, LS or average deltas, context aware, Context tables, Huffman or neighbour Huffman coded (NativeWriter's files) |
 | `generic_reader.py` | GenericReader | `GenericDecoder`: reads all six (and Simple 2 and Huffman files) |
+| `generic_writer2.py` | GenericWriter2 | `GenericCoder2`: the least-squares deltas, context aware, with Pixel Error (near-lossless: the error quantized in the coding's loop), Chroma (YCoCg-R, Co and Cg smaller), and the error signs' model (NativeWriter2's files) |
+| `generic_reader2.py` | GenericReader2 | `GenericDecoder2` |
 | `block_writer.py` | BlockWriter | `BlockCoder`: block map with context-aware-coded deltas; each channel's block size and predictors chosen by the survey |
 | `block_reader.py` | BlockReader | `BlockDecoder` |
 | `packet_writer.py` | PacketWriter | `PacketCoder`: unary strings split into separately compressed packets |
@@ -174,7 +178,24 @@ deep_image.py's prefix (the depth and the PNG's description), then is the
 usual format; 8-bit images' files are unchanged. `generic_reader.py file
 out.png` writes the decoded image back as a 16-bit PNG with its profile and
 text entries; coded without quantizing, that's the original PNG, byte for
-byte. The files and PNGs are the Java versions', byte for byte.
+byte. The files and PNGs are the Java versions', byte for byte. A deep
+image's contexts (the context aware coding's and the Context tables') see
+its deltas, values and predictions shifted right to about 10 bits
+(DeepImage.context_shift: depth - Color Resolution - 10), so its buckets
+aren't all at the top: 1-5% smaller files; the prefix is then version 2, and
+version 1's files (unshifted) are still read.
+
+generic_writer2.py and generic_reader2.py are GenericWriter2.java and
+GenericReader2.java: generic_writer.py's least-squares deltas, context
+aware, with Pixel Error (each value within it of itself; JPEG-LS's
+near-lossless), Chroma Resolution (Y, Co and Cg, Co and Cg smaller), Chroma
+Color Resolution and Chroma Error, the error signs' model for each part's
+first channel, and the windows described in the Java README. A slider codes
+when it's let go, the title shows the size and compression rate, and View >
+Decoded, Original and Error (around mid grey, scaled to show) choose what's
+shown (Ctrl+T switches between decoded and original). The coding loop is
+Numba-compiled (delta_mapper's RowFit pieces, in the decoder's order); the
+files are the Java's and NativeWriter2's, byte for byte.
 
 `test/raw_convert.py` makes test images from raw files with LibRaw or
 RawTherapee instead (any camera, and smoothing).

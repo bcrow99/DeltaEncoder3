@@ -191,6 +191,14 @@ class GenericDecoder:
             raise IOError("%s: %d bands of a %d-row image." % (self.filename, n, h))
         self.length = [inp.read_int() for _ in range(n)]
 
+    def context_shift(self):
+        """The contexts' shift the file was coded with: a deep image's
+        (DeepImage.context_shift: 0 for a prefix of version 1), 0 for an
+        8-bit image (GenericReader.contextShift)."""
+        if self.deep is None:
+            return 0
+        return self.deep.context_shift(self.pixel_shift)
+
     def _check_header(self, inp):
         """Reads the header again, checking it's the one the constructor read."""
         before = (self.xdim, self.ydim, self.bands, self.delta_type, self.entropy_type, list(self.length), self.deep is not None)
@@ -278,9 +286,9 @@ class GenericDecoder:
             try:
                 y0, y1 = sw.band_start(b, n, h), sw.band_start(b + 1, n, h)
                 if self.delta_type == gw.DELTA_AVERAGE:
-                    v = dm.get_values_from_average_channels(coded[b], w, y1 - y0, init[b])[1]
+                    v = dm.get_values_from_average_channels(coded[b], w, y1 - y0, init[b], self.context_shift())[1]
                 else:
-                    v = dm.get_values_from_row_fit_channels(coded[b], w, y1 - y0, init[b], radius, gw.EVERY)[1]
+                    v = dm.get_values_from_row_fit_channels(coded[b], w, y1 - y0, init[b], radius, gw.EVERY, self.context_shift())[1]
                 for i in range(3):
                     raw[i][y0 * w:y1 * w] = v[i]
             except BaseException as e:
@@ -353,6 +361,7 @@ class GenericDecoder:
                         coded[b][i] = hw.huffman_read(bi, self.huffman_deflated)
                     elif self.entropy_type == gw.ENTROPY_TABLES:
                         coded[b][i] = ct.read(bi)
+                        coded[b][i].shift = self.context_shift()
                     else:
                         coded[b][i] = nm.neighbour_read(bi, self.neighbour_version)
                 if bi.f.tell() != len(band):

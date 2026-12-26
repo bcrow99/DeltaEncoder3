@@ -1936,7 +1936,7 @@ def _from_block_pixels(delta, ref, has_ref, xdim, ydim, init, mp, ids, first, se
                 p = prim[i] if i == j else (prim[i] + prim[j] + 1) >> 1
                 pred = p
             if mixed:
-                _mix_decode_one(state, data, k, delta, dst, value, xdim, cb, fwd, c9b, m, act_table, opinions, pred)
+                _mix_decode_one(state, data, k, delta, dst, value, xdim, cb, fwd, c9b, m, act_table, opinions, pred, 0)
             dst[k] = init if k == 0 else delta[k] + p
             if interior:
                 _bias_commit(dst, k, xdim, ctx, bsum, bcount, bias_base)
@@ -2036,7 +2036,7 @@ def _least_squares_rows(ref, has_ref, xdim, ydim, init, radius, every, data, val
     earlier channels must be decoded to row y1)."""
     row, col, win, ring, z, a, b, coef, dg = ls
     if m == 3:
-        _mix_earlier_rows(previous, xdim, ydim, MIX_CROSS_TABLE, cross, cb, fwd, c9b, earlier, y1)
+        _mix_earlier_rows(previous, xdim, ydim, MIX_CROSS_TABLE, cross, cb, fwd, c9b, earlier, y1, 0)
     # One pixel at a time, with one call site of each helper (they are
     # inlined): the prediction (row 0 horizontal, column 0 vertical, the last
     # column horizontal, the interior the fit's), then the delta.
@@ -2053,7 +2053,7 @@ def _least_squares_rows(ref, has_ref, xdim, ydim, init, radius, every, data, val
             else:
                 p = _ls_next(dst, ref, has_ref, xdim, k, row, col, win, ring, z, a, b, coef, dg, True, radius, every)[1]
                 pred = p
-            _mix_decode_one(state, data, k, delta, dst, value, xdim, cb, fwd, c9b, m, act_table, True, pred)
+            _mix_decode_one(state, data, k, delta, dst, value, xdim, cb, fwd, c9b, m, act_table, True, pred, 0)
             dst[k] = init if k == 0 else delta[k] + p
 
 
@@ -2411,15 +2411,16 @@ def get_row_fit_band_deltas(whole, v, ref, xdim, y0, y1, radius, every):
 
 @njit_no_refs   # (no arrays made: see numba_support)
 def _row_fit_row(ref, has_ref, xdim, ydim, init, every, data, value, previous, cross, cb, fwd, c9b, earlier, m,
-                 act_table, state, coef, valid, z, delta, dst, y):
+                 act_table, state, coef, valid, z, delta, dst, y, shift):
     """Decodes row y of a channel's RowFit deltas (into delta, each just
     before it is used) and rebuilds it (into dst), the row's fits solved
     (coef, valid); state is the delta decoder's (_mix_state); cross, cb, fwd,
     c9b and earlier hold the earlier channels' terms, filled here as far as
-    row y + 1 (the earlier channels must be decoded to row y + 1)."""
+    row y + 1 (the earlier channels must be decoded to row y + 1); shift:
+    the contexts' (_mix_contexts)."""
     nf = RF_SPATIAL + 3 if has_ref else RF_SPATIAL
     if m == 3:
-        _mix_earlier_rows(previous, xdim, ydim, MIX_CROSS_TABLE, cross, cb, fwd, c9b, earlier, min(ydim, y + 1))
+        _mix_earlier_rows(previous, xdim, ydim, MIX_CROSS_TABLE, cross, cb, fwd, c9b, earlier, min(ydim, y + 1), shift)
     for x in range(xdim):
         k = y * xdim + x
         pred = 0                    # the second opinions' prediction (interior only)
@@ -2432,13 +2433,13 @@ def _row_fit_row(ref, has_ref, xdim, ydim, init, every, data, value, previous, c
         else:
             p = _rf_predict(dst, ref, has_ref, xdim, nf, y, x, every, coef, valid, z)
             pred = p
-        _mix_decode_one(state, data, k, delta, dst, value, xdim, cb, fwd, c9b, m, act_table, True, pred)
+        _mix_decode_one(state, data, k, delta, dst, value, xdim, cb, fwd, c9b, m, act_table, True, pred, shift)
         dst[k] = init if k == 0 else delta[k] + p
 
 
 @njit_no_refs   # (no arrays made: see numba_support)
 def _row_fit_row_inline(ref, has_ref, xdim, ydim, init, every, data, value, previous, cross, cb, fwd, c9b, earlier, m,
-                        act_table, state, coef, valid, z, delta, dst, y, r, col, points, win, a, b, dg, za, zd):
+                        act_table, state, coef, valid, z, delta, dst, y, r, col, points, win, a, b, dg, za, zd, shift):
     """As _row_fit_row, with the row's fits solved first in the same call
     (_rf_advance, _rf_solve): the decoder's way
     (get_values_from_row_fit_channels), so that each row is a single call."""
@@ -2448,7 +2449,7 @@ def _row_fit_row_inline(ref, has_ref, xdim, ydim, init, every, data, value, prev
             _rf_advance(dst, ref, has_ref, xdim, y, r, col, 1, xdim - 1, za, zd)
         _rf_solve(col, xdim, r, nf, every, 0, points, coef, valid, win, a, b, dg)
     _row_fit_row(ref, has_ref, xdim, ydim, init, every, data, value, previous, cross, cb, fwd, c9b, earlier, m,
-                 act_table, state, coef, valid, z, delta, dst, y)
+                 act_table, state, coef, valid, z, delta, dst, y, shift)
 
 
 @njit
@@ -2467,7 +2468,7 @@ def average_into(delta, xdim, ydim, init, dst):
             dst[k] = jdiv(dst[k - 1] + dst[k - xdim], 2) + delta[k]
 
 
-def get_values_from_row_fit_channels(mixed, xdim, ydim, init, radius, every):
+def get_values_from_row_fit_channels(mixed, xdim, ydim, init, radius, every, shift=0):
     """Decodes channels pack_mixed_deltas coded (with the second opinions)
     from their RowFit deltas, rebuilding them as it goes
     (DeltaMapper.getValuesFromRowFitChannels): as
@@ -2526,7 +2527,7 @@ def get_values_from_row_fit_channels(mixed, xdim, ydim, init, radius, every):
                     have = arriving.wait_for(int(state[0][0]) + per_row)
                 _row_fit_row_inline(ref, has_ref, xdim, ydim, int(init[i]), every, coded, table, delta[:i], terms[0], terms[1], terms[2], terms[3],
                                     earlier, m, MIX_ACTIVITY_TABLE, state, coef, valid, z, delta[i], dst, y,
-                                    r, col, points, w[2], w[3], w[4], w[5], w[6], w[7])
+                                    r, col, points, w[2], w[3], w[4], w[5], w[6], w[7], shift)
                 if arriving is not None and have < coded.shape[0] and state[0][0] > have:
                     raise RuntimeError("row %d of channel %d read coded bytes that hadn't arrived" % (y, i))
                 with cond:
@@ -2550,7 +2551,7 @@ def get_values_from_row_fit_channels(mixed, xdim, ydim, init, radius, every):
 
 
 @njit_no_refs   # (no arrays made: see numba_support)
-def _average_row(xdim, ydim, init, data, value, previous, cross, cb, fwd, c9b, earlier, m, act_table, state, delta, dst, y):
+def _average_row(xdim, ydim, init, data, value, previous, cross, cb, fwd, c9b, earlier, m, act_table, state, delta, dst, y, shift):
     """Decodes row y of a channel's average deltas (into delta, each just
     before it is used) and rebuilds it (into dst), as _row_fit_row does its
     RowFit deltas: each pixel predicted from (left + above) / 2 (the first
@@ -2559,7 +2560,7 @@ def _average_row(xdim, ydim, init, data, value, previous, cross, cb, fwd, c9b, e
     cb, fwd, c9b and earlier hold the earlier channels' terms, filled here as
     far as row y + 1 (the earlier channels must be decoded to row y + 1)."""
     if m == 3:
-        _mix_earlier_rows(previous, xdim, ydim, MIX_CROSS_TABLE, cross, cb, fwd, c9b, earlier, min(ydim, y + 1))
+        _mix_earlier_rows(previous, xdim, ydim, MIX_CROSS_TABLE, cross, cb, fwd, c9b, earlier, min(ydim, y + 1), shift)
     for x in range(xdim):
         k = y * xdim + x
         if k == 0:
@@ -2570,11 +2571,11 @@ def _average_row(xdim, ydim, init, data, value, previous, cross, cb, fwd, c9b, e
             p = dst[k - xdim]
         else:
             p = jdiv(dst[k - 1] + dst[k - xdim], 2)
-        _mix_decode_one(state, data, k, delta, dst, value, xdim, cb, fwd, c9b, m, act_table, True, p)
+        _mix_decode_one(state, data, k, delta, dst, value, xdim, cb, fwd, c9b, m, act_table, True, p, shift)
         dst[k] = init if k == 0 else p + delta[k]
 
 
-def get_values_from_average_channels(mixed, xdim, ydim, init):
+def get_values_from_average_channels(mixed, xdim, ydim, init, shift=0):
     """Decodes channels pack_mixed_deltas coded (with the second opinions)
     from their average deltas (get_deltas' type 2: each pixel from the
     average of the pixels left and above), rebuilding them as it goes
@@ -2614,7 +2615,7 @@ def get_values_from_average_channels(mixed, xdim, ydim, init):
                 if arriving is not None:
                     have = arriving.wait_for(int(state[0][0]) + per_row)
                 _average_row(xdim, ydim, int(init[i]), coded, table, delta[:i], terms[0], terms[1], terms[2], terms[3],
-                             earlier, m, MIX_ACTIVITY_TABLE, state, delta[i], value[i], y)
+                             earlier, m, MIX_ACTIVITY_TABLE, state, delta[i], value[i], y, shift)
                 if arriving is not None and have < coded.shape[0] and state[0][0] > have:
                     raise RuntimeError("row %d of channel %d read coded bytes that hadn't arrived" % (y, i))
                 with cond:
@@ -3343,28 +3344,29 @@ def _mix_terms(n):
 
 
 @njit
-def _mix_earlier(previous, xdim, ydim, cross_table):
+def _mix_earlier(previous, xdim, ydim, cross_table, shift=0):
     """From the earlier channels' deltas: the cross bucket, the forward sum
     (E, SW, S, SE) and the 3x3 cross bucket, per pixel."""
     cross, cb, fwd, c9b = _mix_terms(xdim * ydim)
     done = np.zeros(2, dtype=np.int64)
-    _mix_earlier_rows(previous, xdim, ydim, cross_table, cross, cb, fwd, c9b, done, ydim)
+    _mix_earlier_rows(previous, xdim, ydim, cross_table, cross, cb, fwd, c9b, done, ydim, shift)
     return cb, fwd, c9b
 
 
 @njit
-def _mix_earlier_rows(previous, xdim, ydim, cross_table, cross, cb, fwd, c9b, done, y1):
+def _mix_earlier_rows(previous, xdim, ydim, cross_table, cross, cb, fwd, c9b, done, y1, shift):
     """_mix_earlier's cb, fwd and c9b up to row y1 (not included), which
     needs the earlier channels' deltas up to row y1 (included); done holds
     the rows of cross and of the rest filled so far (DeltaMapper.MixedModels.earlierRows):
     so a decoder can decode a channel while the earlier ones are still being
-    decoded, a row or two ahead."""
+    decoded, a row or two ahead. The deltas are seen shifted right by shift
+    (the contexts' shift)."""
     y1 = min(y1, ydim)
     c1 = min(ydim, y1 + 1)
     for k in range(done[0] * xdim, c1 * xdim):
         t = 0
         for p in range(previous.shape[0]):
-            t += abs(previous[p, k])
+            t += abs(previous[p, k] >> shift)
         cross[k] = t
     done[0] = max(done[0], c1)
     top = cross_table.shape[0] - 1
@@ -3403,27 +3405,33 @@ def _mix_earlier_rows(previous, xdim, ydim, cross_table, cross, cb, fwd, c9b, do
 
 
 @njit(inline="always")   # a call per pixel passing arrays is slow in Numba
-def _mix_contexts(k, d, v, xdim, cb, fwd, c9b, m, act_table, ctx, opinions, pred):
+def _mix_contexts(k, d, v, xdim, cb, fwd, c9b, m, act_table, ctx, opinions, pred, shift):
     """The models' contexts at pixel k (d and v are read below k only); with
-    opinions, split by the second opinions about pred, the block's prediction."""
+    opinions, split by the second opinions about pred, the block's prediction.
+    The deltas, values and pred are seen shifted right by shift (a deep
+    image's contexts' shift, deep_image.DeepImage.context_shift; 0 for 8-bit
+    images): DeltaMapper.MixedModels' sd and sv. opinions: 0, none; 1, the
+    second opinions; 2, those and the error signs' model in place of model
+    2 (MixedModels.extra: GenericWriter2's first channel of a part, three
+    models, no earlier channels: _extra_context)."""
     x = k % xdim
     act = 0
     if x > 0:
-        act += abs(d[k - 1])
+        act += abs((d[k - 1] >> shift))
     if k >= xdim:
-        act += abs(d[k - xdim])
+        act += abs((d[k - xdim] >> shift))
         if x > 0:
-            act += abs(d[k - xdim - 1])
+            act += abs((d[k - xdim - 1] >> shift))
         if x < xdim - 1:
-            act += abs(d[k - xdim + 1])
+            act += abs((d[k - xdim + 1] >> shift))
     g = 0
     if x >= 2 and k >= 2 * xdim and x < xdim - 1:
-        W = v[k - 1]
-        N = v[k - xdim]
-        NW = v[k - xdim - 1]
-        NE = v[k - xdim + 1]
-        g = (abs(W - v[k - 2]) + abs(N - NW) + abs(N - NE)
-             + abs(W - NW) + abs(N - v[k - 2 * xdim]) + abs(NE - v[k - 2 * xdim + 1]))
+        W = (v[k - 1] >> shift)
+        N = (v[k - xdim] >> shift)
+        NW = (v[k - xdim - 1] >> shift)
+        NE = (v[k - xdim + 1] >> shift)
+        g = (abs(W - (v[k - 2] >> shift)) + abs(N - NW) + abs(N - NE)
+             + abs(W - NW) + abs(N - (v[k - 2 * xdim] >> shift)) + abs(NE - (v[k - 2 * xdim + 1] >> shift)))
     top = act_table.shape[0] - 1
     c = cb[k]
     ctx[0] = act_table[min((act + g) >> 1, top)] * 5 + c
@@ -3438,21 +3446,89 @@ def _mix_contexts(k, d, v, xdim, cb, fwd, c9b, m, act_table, ctx, opinions, pred
         o1 = mid
         o2 = mid
         if k >= xdim and x >= 1 and x < xdim - 1:
-            a = v[k - 1]
-            b = v[k - xdim]
-            cc = v[k - xdim - 1]
-            dd = v[k - xdim + 1]
+            a = (v[k - 1] >> shift)
+            b = (v[k - xdim] >> shift)
+            cc = (v[k - xdim - 1] >> shift)
+            dd = (v[k - xdim + 1] >> shift)
             up2 = k >= 2 * xdim
-            aa = v[k - 2] if x >= 2 else a
-            bb = v[k - 2 * xdim] if up2 else b
-            nne = v[k - 2 * xdim + 1] if up2 else dd
-            o0 = _gradient_level(_gap(a, aa, b, bb, cc, dd, nne, 10, 4, 1) - pred) + mid
-            o1 = _gradient_level(_block_predictor(11, a, b, cc, dd) - pred) + mid
-            o2 = _gradient_level(a - pred) + mid
+            aa = (v[k - 2] >> shift) if x >= 2 else a
+            bb = (v[k - 2 * xdim] >> shift) if up2 else b
+            nne = (v[k - 2 * xdim + 1] >> shift) if up2 else dd
+            o0 = _gradient_level(_gap(a, aa, b, bb, cc, dd, nne, 10, 4, 1) - (pred >> shift)) + mid
+            o1 = _gradient_level(_block_predictor(11, a, b, cc, dd) - (pred >> shift)) + mid
+            o2 = _gradient_level(a - (pred >> shift)) + mid
         ctx[0] = ctx[0] * MIX_OPINION_LEVELS + o0
         ctx[1] = ctx[1] * MIX_OPINION_LEVELS + o1
         if m == 3:
             ctx[2] = ctx[2] * MIX_OPINION_LEVELS + o2
+    if opinions == 2:
+        ctx[2] = _extra_context(k, d, v, xdim, act_table, pred, shift)
+
+
+EXTRA_CONTEXTS = 12 * 81 * 3   # the error signs' model's contexts (DeltaMapper.EXTRA_CONTEXTS)
+
+
+@njit(inline="always")
+def _sign(a):
+    """-1, 0 or 1 (Integer.signum)."""
+    if a > 0:
+        return 1
+    if a < 0:
+        return -1
+    return 0
+
+
+@njit(inline="always")   # a call per pixel passing arrays is slow in Numba
+def _extra_context(k, d, v, xdim, act_table, pred, shift):
+    """The error signs' model's context (DeltaMapper.MixedModels.extraContext),
+    the deltas, values and pred shifted right by shift: the size of the
+    errors around the pixel (twice left's and above's, plus above-left's,
+    above-right's, two to the left, two above, above-right one row higher,
+    two left of above-left and two right of above-right, halved; 12 activity
+    buckets), the signs of the errors left, above, above-left and above-right
+    (81), and the second opinion of the pixel to the left, coarsely (-4 to
+    -2, -1 to 1, 2 to 4: 3)."""
+    x = k % xdim
+    up = k >= xdim
+    up2 = k >= 2 * xdim
+    w = 0
+    ww = 0
+    n = 0
+    nn = 0
+    nw = 0
+    ne = 0
+    nne = 0
+    nww = 0
+    nee = 0
+    if x >= 1:
+        w = d[k - 1] >> shift
+    if x >= 2:
+        ww = d[k - 2] >> shift
+    if up:
+        n = d[k - xdim] >> shift
+        if x >= 1:
+            nw = d[k - xdim - 1] >> shift
+        if x < xdim - 1:
+            ne = d[k - xdim + 1] >> shift
+        if x >= 2:
+            nww = d[k - xdim - 2] >> shift
+        if x < xdim - 2:
+            nee = d[k - xdim + 2] >> shift
+    if up2:
+        nn = d[k - 2 * xdim] >> shift
+        if x < xdim - 1:
+            nne = d[k - 2 * xdim + 1] >> shift
+    size = 2 * (abs(w) + abs(n)) + abs(nw) + abs(ne) + abs(ww) + abs(nn) + abs(nne) + abs(nww) + abs(nee)
+    activity = act_table[min(size // 2, act_table.shape[0] - 1)]
+    signs = (((_sign(w) + 1) * 3 + _sign(n) + 1) * 3 + _sign(nw) + 1) * 3 + _sign(ne) + 1
+    opinion = 1
+    if up and x >= 1 and x < xdim - 1:
+        level = _gradient_level((v[k - 1] >> shift) - (pred >> shift))
+        if level <= -2:
+            opinion = 0
+        elif level >= 2:
+            opinion = 2
+    return (activity * 81 + signs) * 3 + opinion
 
 
 def _mix_contexts_count(opinions):
@@ -3504,7 +3580,7 @@ def _mix_update(f, total, w, ctx, m, s, n_symbols, q):
 
 
 @njit
-def _mix_encode(symbol, d, v, xdim, n_symbols, cb, fwd, c9b, m, act_table, n_contexts, opinions):
+def _mix_encode(symbol, d, v, xdim, n_symbols, cb, fwd, c9b, m, act_table, n_contexts, opinions, shift):
     n = symbol.shape[0]
     f, total, w = _mix_init(m, n_symbols, n_contexts)
     st, out = am._enc_init(n)
@@ -3513,12 +3589,12 @@ def _mix_encode(symbol, d, v, xdim, n_symbols, cb, fwd, c9b, m, act_table, n_con
     k = 0
     while k < n:
         out = am._room(st, out)
-        k = _mix_encode_symbols(symbol, d, v, xdim, n_symbols, cb, fwd, c9b, m, act_table, opinions, f, total, w, ctx, q, st, out, k)
+        k = _mix_encode_symbols(symbol, d, v, xdim, n_symbols, cb, fwd, c9b, m, act_table, opinions, f, total, w, ctx, q, st, out, k, shift)
     return am._finish(st, out)
 
 
 @njit_no_refs   # (no arrays made: see numba_support)
-def _mix_encode_symbols(symbol, d, v, xdim, n_symbols, cb, fwd, c9b, m, act_table, opinions, f, total, w, ctx, q, st, out, k0):
+def _mix_encode_symbols(symbol, d, v, xdim, n_symbols, cb, fwd, c9b, m, act_table, opinions, f, total, w, ctx, q, st, out, k0, shift):
     """_mix_encode's symbols from k0 on, into out, until out has no more
     room (am._has_room) or they are all coded; returns the next symbol to
     code."""
@@ -3527,7 +3603,7 @@ def _mix_encode_symbols(symbol, d, v, xdim, n_symbols, cb, fwd, c9b, m, act_tabl
     for k in range(k0, n):
         if not am._has_room(st, out):
             return k
-        _mix_contexts(k, d, v, xdim, cb, fwd, c9b, m, act_table, ctx, opinions, v[k] - d[k])
+        _mix_contexts(k, d, v, xdim, cb, fwd, c9b, m, act_table, ctx, opinions, v[k] - d[k], shift)
         s = symbol[k]
         a = 0
         b = 0
@@ -3557,12 +3633,13 @@ def _mix_state(data, m, n_symbols, n_contexts):
 
 
 @njit(inline="always")   # a call per pixel passing arrays is slow in Numba
-def _mix_decode_one(state, data, k, d, v, value, xdim, cb, fwd, c9b, m, act_table, opinions, pred):
+def _mix_decode_one(state, data, k, d, v, value, xdim, cb, fwd, c9b, m, act_table, opinions, pred, shift):
     """Decodes delta k into d[k] (d and v must be filled below k; pred: the
-    block's prediction at k, used with opinions at interior pixels)."""
+    block's prediction at k, used with opinions at interior pixels; shift:
+    the contexts', _mix_contexts)."""
     dt, f, total, w, ctx, cum, C0, C1, q, kf, bs, rank_average = state
     n_symbols = value.shape[0]
-    _mix_contexts(k, d, v, xdim, cb, fwd, c9b, m, act_table, ctx, opinions, pred)
+    _mix_contexts(k, d, v, xdim, cb, fwd, c9b, m, act_table, ctx, opinions, pred, shift)
     t = am._target(dt, (1 << MIX_R_BITS) + n_symbols)
     for j in range(m):
         cum[j] = 0
@@ -3624,44 +3701,45 @@ def _mix_decode_one(state, data, k, d, v, value, xdim, cb, fwd, c9b, m, act_tabl
 
 
 @njit
-def _mix_decode_known(data, value, v, xdim, cb, fwd, c9b, m, act_table, n_contexts, opinions, pred):
+def _mix_decode_known(data, value, v, xdim, cb, fwd, c9b, m, act_table, n_contexts, opinions, pred, shift=0):
     """Decodes every delta with the channel's values (and, with opinions, the
     block's predictions) already known (a check of the coding)."""
     n = v.shape[0]
     d = np.zeros(n, dtype=np.int64)
     state = _mix_state(data, m, value.shape[0], n_contexts)
-    _mix_decode_known_pixels(data, value, v, xdim, cb, fwd, c9b, m, act_table, opinions, pred, state, d)
+    _mix_decode_known_pixels(data, value, v, xdim, cb, fwd, c9b, m, act_table, opinions, pred, state, d, shift)
     return d
 
 
 @njit_no_refs   # (no arrays made: see numba_support)
-def _mix_decode_known_pixels(data, value, v, xdim, cb, fwd, c9b, m, act_table, opinions, pred, state, d):
+def _mix_decode_known_pixels(data, value, v, xdim, cb, fwd, c9b, m, act_table, opinions, pred, state, d, shift):
     """_mix_decode_known's deltas, into d."""
     for k in range(v.shape[0]):
-        _mix_decode_one(state, data, k, d, v, value, xdim, cb, fwd, c9b, m, act_table, opinions, pred[k] if opinions else 0)
+        _mix_decode_one(state, data, k, d, v, value, xdim, cb, fwd, c9b, m, act_table, opinions, pred[k] if opinions else 0, shift)
 
 
-def _mix_setup(previous, xdim, n):
-    """(cb, fwd, c9b, number of models) for a channel with the earlier channels' deltas previous."""
+def _mix_setup(previous, xdim, n, shift=0):
+    """(cb, fwd, c9b, number of models) for a channel with the earlier channels' deltas previous (seen shifted right by shift)."""
     if not previous:
         _, cb, fwd, c9b = _mix_terms(n)
         return cb, fwd, c9b, 2
     prev2d = _previous_2d(previous, n)
-    cb, fwd, c9b = _mix_earlier(prev2d, xdim, n // xdim, MIX_CROSS_TABLE)
+    cb, fwd, c9b = _mix_earlier(prev2d, xdim, n // xdim, MIX_CROSS_TABLE, shift)
     return cb, fwd, c9b, 3
 
 
-def pack_mixed_deltas(delta, values, previous, xdim, opinions=False):
+def pack_mixed_deltas(delta, values, previous, xdim, opinions=False, shift=0):
     """A channel's deltas, context-aware coded: int min, the rank table (as
     pack_context_deltas), int coded length, coded bytes. values: the channel
     as the decoder rebuilds it (before any minimum is added back); previous:
     the deltas of the channels coded before it; opinions: with the second
-    opinions (Block formats 7 and 8; the block's prediction is values - delta)."""
+    opinions (Block formats 7 and 8; the block's prediction is values - delta);
+    shift: the contexts' (a deep image's, deep_image.DeepImage.context_shift)."""
     delta = np.asarray(delta, dtype=np.int64)
     symbol, lo, rank = _rank_symbols(delta)
-    cb, fwd, c9b, m = _mix_setup(previous, xdim, len(delta))
+    cb, fwd, c9b, m = _mix_setup(previous, xdim, len(delta), shift)
     coded = _mix_encode(symbol, delta, np.asarray(values, dtype=np.int64), xdim, len(rank),
-                        cb, fwd, c9b, m, MIX_ACTIVITY_TABLE, _mix_contexts_count(opinions), opinions)
+                        cb, fwd, c9b, m, MIX_ACTIVITY_TABLE, _mix_contexts_count(opinions), opinions, shift)
     out = DataOutput()
     out.write_int(lo); write_table(out, rank); out.write_int(len(coded)); out.write(coded.tobytes())
     return out.to_bytes()
@@ -3747,18 +3825,18 @@ def read_mixed_deltas(inp):
     return value, coded
 
 
-def unpack_mixed_deltas(packed, values, previous, xdim, prediction=None):
+def unpack_mixed_deltas(packed, values, previous, xdim, prediction=None, shift=0):
     """Decodes pack_mixed_deltas' bytes given the channel's values (for
     checking the coding; a reader rebuilds the values as it decodes) and,
     for bytes coded with the second opinions, the block's prediction at
-    each pixel."""
+    each pixel; shift: the contexts' it was coded with."""
     value, coded = read_mixed_deltas(DataInput(packed))
     values = np.asarray(values, dtype=np.int64)
-    cb, fwd, c9b, m = _mix_setup(previous, xdim, len(values))
+    cb, fwd, c9b, m = _mix_setup(previous, xdim, len(values), shift)
     opinions = prediction is not None
     pred = np.asarray(prediction, dtype=np.int64) if opinions else np.zeros(1, dtype=np.int64)
     return _mix_decode_known(coded, value, values, xdim, cb, fwd, c9b, m, MIX_ACTIVITY_TABLE,
-                             _mix_contexts_count(opinions), opinions, pred)
+                             _mix_contexts_count(opinions), opinions, pred, shift)
 
 
 # ---- Surveying predictor sets (DeltaMapper.surveyBlockSets) -------------------
